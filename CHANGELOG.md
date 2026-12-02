@@ -12,6 +12,19 @@ Politica actual de versiones (pre-1.0):
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-02
+
+### Added
+- Ajustes: "Diagnostico de reproduccion" con los ultimos eventos del reproductor (reanudar, cargar, fin de capitulo, recuperaciones), solo en el dispositivo, para copiarlos si algo falla.
+
+### Fixed
+- Reanudar tras cerrar la app: al dar a play ya no salta al capitulo siguiente. Si el navegador (iOS) da al cargar una duracion mas corta que la real, ya no se recorta la posicion guardada al ultimo segundo (lo que provocaba un fin de capitulo inmediato): se espera a que corrija la duracion. Ademas, un fin de capitulo que llega sin haber escuchado hasta el final desde donde se reanudo se descarta: se recarga en la misma posicion y, si no se puede, se queda en pausa ahi en vez de pasar de capitulo.
+
+### Technical
+- `AudioEngine.load` devuelve `LoadInfo` (duracion en metadatos, duracion final, posicion fijada, si espero).
+- `isSpuriousEnd` en `resume.ts`, basado en segundos de audio avanzados de forma continua (no tiempo de reloj ni la duracion estimada del listado); un seek del usuario desactiva la deteccion.
+- `playback-log.ts`: registro circular de 80 entradas en `localStorage`.
+
 ## [0.4.3] - 2026-11-27
 
 ### Fixed
