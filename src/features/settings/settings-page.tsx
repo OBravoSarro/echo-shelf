@@ -1,4 +1,4 @@
-import { CheckCircle2, ChevronRight, Cloud, FolderSearch, LoaderCircle, RefreshCw, ShieldCheck, Sparkles, Unplug, XCircle } from 'lucide-react'
+import { Activity, CheckCircle2, ChevronRight, Copy, Cloud, FolderSearch, LoaderCircle, RefreshCw, ShieldCheck, Sparkles, Unplug, XCircle } from 'lucide-react'
 import { motion, useReducedMotion } from 'framer-motion'
 import { type ReactNode, useEffect, useState } from 'react'
 import { Reveal } from '../../components/motion/reveal'
@@ -11,6 +11,7 @@ import { compareSemver, CURRENT_APP_VERSION, fetchLatestVersion } from '../../li
 import { env, hasFirebaseAuthConfig } from '../../lib/env'
 import { useAuthStore } from '../auth/auth-store'
 import { useLibraryStore } from '../library/library-store'
+import { clearPlaybackLog, formatPlaybackLog, readPlaybackLog } from '../player/playback-log'
 
 export const SettingsPage = () => {
   const reduceMotion = useReducedMotion()
@@ -297,6 +298,10 @@ export const SettingsPage = () => {
         </SettingsGroup>
       </Reveal>
 
+      <Reveal>
+        <PlaybackDiagnostics />
+      </Reveal>
+
       <Sheet
         open={pickerOpen}
         onClose={() => setPickerOpen(false)}
@@ -403,3 +408,53 @@ const SettingsGroup = ({
     <div className="grouped">{children}</div>
   </article>
 )
+
+/** Registro del reproductor para diagnosticar fallos que solo pasan en el movil. */
+const PlaybackDiagnostics = () => {
+  const [text, setText] = useState(() => formatPlaybackLog(readPlaybackLog()))
+  const [copied, setCopied] = useState(false)
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2000)
+    } catch {
+      setCopied(false)
+    }
+  }
+
+  return (
+    <SettingsGroup icon={<Activity className="size-4" />} iconClassName="from-sky-400 to-indigo-500" title="Diagnostico de reproduccion">
+      <div className="grouped-row">
+        <p className="text-xs text-white/55">
+          Ultimos eventos del reproductor (cargas, posiciones, fin de capitulo). Se guardan solo en este dispositivo. Si algo falla al reanudar, copialo y envialo.
+        </p>
+      </div>
+      <div className="grouped-row">
+        <pre className="max-h-64 w-full overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black/30 p-3 font-mono text-[11px] leading-relaxed text-white/70">
+          {text || 'Sin eventos todavia.'}
+        </pre>
+      </div>
+      <div className="grouped-row flex-wrap gap-2">
+        <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={() => setText(formatPlaybackLog(readPlaybackLog()))}>
+          <RefreshCw className="size-3.5" /> Actualizar
+        </button>
+        <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={() => void copy()} disabled={!text}>
+          <Copy className="size-3.5" /> {copied ? 'Copiado' : 'Copiar'}
+        </button>
+        <button
+          type="button"
+          className="btn-secondary px-3 py-1.5 text-xs"
+          onClick={() => {
+            clearPlaybackLog()
+            setText('')
+          }}
+          disabled={!text}
+        >
+          Borrar
+        </button>
+      </div>
+    </SettingsGroup>
+  )
+}

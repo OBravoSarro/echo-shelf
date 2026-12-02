@@ -6,7 +6,8 @@ import { db } from '../../infrastructure/persistence/db'
 import { useLibraryStore } from '../library/library-store'
 import { coverKey, resolveArtwork } from '../library/cover-source'
 import { useDownloadStore } from '../downloads/download-store'
-import { resolveResumeIndex } from './resume'
+import { logPlayback } from './playback-log'
+import { FINISHED_TAIL_SECONDS, isSpuriousEnd, resolveResumeIndex } from './resume'
 import { fetchRemoteTrack, isAbortError, readLocalTrack } from './track-source'
 
 /**
@@ -96,6 +97,11 @@ let lastPlayingAt = 0
 /** Ultima posicion leida con el audio sano (al fallar, el <audio> vuelve a 0). */
 let lastGoodPosition = 0
 let stallTimer: number | undefined
+/**
+ * Datos de la ultima carga con posicion guardada, para detectar un "fin de
+ * capitulo" falso justo al reanudar (sin esto se saltaba al siguiente).
+ */
+let resumeGuard: { trackId: string; startAt: number; lastPosition: number; playedSeconds: number } | undefined
 
 /** Casi al final: suficiente para marcar el capitulo como leido en el listado. */
 const isTrackNearlyDone = (position: number, duration: number): boolean => {
@@ -108,7 +114,6 @@ const isTrackNearlyDone = (position: number, duration: number): boolean => {
  * Terminado de verdad: al reabrir se sigue en el capitulo siguiente. Con el
  * umbral del 98 % se saltaba el ultimo minuto largo de los capitulos de 1 h.
  */
-const FINISHED_TAIL_SECONDS = 3
 const isTrackFinished = (position: number, duration: number): boolean =>
   Number.isFinite(duration) && duration > 0 && position >= duration - FINISHED_TAIL_SECONDS
 
@@ -139,6 +144,7 @@ const saveProgress = async (): Promise<void> => {
   if (completed || isTrackNearlyDone(player.position, player.duration)) {
     await markTrackAsRead(player.activeBookId, track.id)
   }
+  if (completed) logPlayback('save-completed', { track: track.index + 1, position: player.position, duration: player.duration })
 
   await useLibraryStore.getState().upsertProgress({
     bookId: player.activeBookId,
@@ -226,6 +232,7 @@ const recoverPlayback = (set: SetState, get: GetState, autoplay: boolean): boole
   if (recoveries.length >= MAX_RECOVERIES_PER_WINDOW) return false
   recoveries.push(now)
   const startAt = loadedTrackId === get().currentTrackId ? lastGoodPosition : pendingStartAt
+  logPlayback('recover', { startAt, autoplay })
   void activateTrack(set, get, currentIndex(), { autoplay, startAt })
   return true
 }
@@ -310,8 +317,10 @@ const activateTrack = async (
     set({ loadStatus: { phase: 'preparing', trackId: track.id } })
     if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl)
     currentObjectUrl = URL.createObjectURL(withPlayableType(blob, mime))
-    await audioEngine.load(currentObjectUrl, startAt)
+    const info = await audioEngine.load(currentObjectUrl, startAt)
     if (isStale()) return
+    logPlayback('load', { track: track.index + 1, startAt, known: track.durationSeconds, ...info, source })
+    resumeGuard = startAt > 0 ? { trackId: track.id, startAt, lastPosition: info.target, playedSeconds: 0 } : undefined
     loadedTrackId = track.id
     lastGoodPosition = startAt
     audioEngine.setSpeed(get().speed)
@@ -382,6 +391,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         speed: state.speed,
       })
       if (hasAudio && state.playing) lastPlayingAt = Date.now()
+      if (healthy && resumeGuard?.trackId === currentTrackId) {
+        // Solo cuenta el avance continuo (timeupdate ~0,25 s x velocidad), no los saltos.
+        const delta = state.position - resumeGuard.lastPosition
+        if (delta > 0 && delta <= 3) resumeGuard.playedSeconds += delta
+        resumeGuard.lastPosition = state.position
+      }
       if (hasAudio && state.playing && state.buffering) {
         // Todo el audio es local (blob): un buffering largo es un atasco, no red lenta.
         stallTimer ??= window.setTimeout(() => {
@@ -435,6 +450,29 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     audioEngine.onEnded(() => {
       const { activeBookId, currentTrackId, queue } = get()
       if (!currentTrackId || loadedTrackId !== currentTrackId) return
+      const engine = audioEngine.getState()
+      const guard = resumeGuard?.trackId === currentTrackId ? resumeGuard : undefined
+      const known = queue.find((track) => track.id === currentTrackId)?.durationSeconds
+      const playedSeconds = guard?.playedSeconds ?? 0
+      const spurious = guard ? isSpuriousEnd({ startAt: guard.startAt, duration: engine.duration, knownDuration: known, playedSeconds }) : false
+      logPlayback('ended', { position: engine.position, duration: engine.duration, known, startAt: guard?.startAt, playedSeconds, spurious })
+      if (guard && spurious) {
+        // No ha dado tiempo a llegar al final desde donde se reanudo: el
+        // navegador se equivoca con la duracion. Se recarga en la misma
+        // posicion en vez de pasar de capitulo.
+        lastGoodPosition = guard.startAt
+        set({ position: guard.startAt })
+        if (recoverPlayback(set, get, true)) return
+        audioEngine.pause()
+        loadedTrackId = undefined
+        pendingStartAt = guard.startAt
+        set({
+          playing: false,
+          loadStatus: { phase: 'idle', trackId: currentTrackId, message: 'No se pudo seguir en este punto. Pulsa play para reintentar.' },
+        })
+        return
+      }
+      resumeGuard = undefined
       if (activeBookId && currentTrackId) void markTrackAsRead(activeBookId, currentTrackId)
       void saveProgress()
       const index = currentIndex()
@@ -447,6 +485,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       const { currentTrackId } = get()
       if (!currentTrackId || loadedTrackId !== currentTrackId) return
       const wasPlaying = Date.now() - lastPlayingAt < 2000
+      logPlayback('error', { message, position: lastGoodPosition })
       if (recoverPlayback(set, get, wasPlaying)) return
       set({ pending: false, error: message, loadStatus: { phase: 'error', trackId: currentTrackId, message } })
     })
@@ -503,6 +542,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const index = resolveResumeIndex(tracks, progress, trackId)
     const resumeHere = progress && progress.trackId === tracks[index].id && !progress.completed
     const startAt = resumeHere ? progress.positionSeconds : 0
+    logPlayback('resume', {
+      requested: trackId ? tracks.findIndex((item) => item.id === trackId) + 1 : undefined,
+      saved: progress ? tracks.findIndex((item) => item.id === progress.trackId) + 1 : undefined,
+      savedAt: progress?.positionSeconds,
+      completed: progress?.completed,
+      track: index + 1,
+      startAt,
+      autoplay,
+    })
 
     if (!sameBook) {
       prefetchRequested.clear()
@@ -552,6 +600,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
   },
   seek(seconds) {
+    // Un seek del usuario invalida la deteccion de "fin falso" al reanudar.
+    resumeGuard = undefined
     set({ canPersistProgress: true })
     if (loadedTrackId !== get().currentTrackId) {
       pendingStartAt = Math.max(0, seconds)
@@ -561,6 +611,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     audioEngine.seek(seconds)
   },
   skip(seconds) {
+    resumeGuard = undefined
     if (loadedTrackId !== get().currentTrackId) {
       get().seek(get().position + seconds)
       return
@@ -575,6 +626,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
   async next() {
     const index = currentIndex()
+    logPlayback('next', { from: index + 1 })
     if (index >= get().queue.length - 1) return
     const keepPlaying = get().playing || (get().pending && loadAutoplay)
     if (keepPlaying) audioEngine.unlock()

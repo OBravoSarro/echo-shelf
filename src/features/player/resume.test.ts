@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AudioTrack, ListeningProgress } from '../../domain/audiobook'
-import { resolveResumeIndex } from './resume'
+import { isSpuriousEnd, resolveResumeIndex } from './resume'
 
 const tracks = ['a', 'b', 'c'].map(
   (id, index): AudioTrack => ({ id, bookId: 'book', title: id, index, format: 'mp3' }),
@@ -34,5 +34,39 @@ describe('resolveResumeIndex', () => {
 
   it('sin progreso empieza por el primero', () => {
     expect(resolveResumeIndex(tracks)).toBe(0)
+  })
+})
+
+describe('isSpuriousEnd', () => {
+  it('fin justo al reanudar a mitad de capitulo: falso', () => {
+    expect(isSpuriousEnd({ startAt: 1200, duration: 3600, playedSeconds: 1 })).toBe(true)
+  })
+
+  it('el navegador da una duracion mas corta que la posicion guardada: falso', () => {
+    expect(isSpuriousEnd({ startAt: 1800, duration: 1500, playedSeconds: 0.5 })).toBe(true)
+  })
+
+  it('el navegador dice que quedaba menos de lo que cuenta como terminado: falso', () => {
+    expect(isSpuriousEnd({ startAt: 1800, duration: 1801, playedSeconds: 1 })).toBe(true)
+  })
+
+  it('una duracion guardada erronea no impide pasar de capitulo al terminar', () => {
+    expect(isSpuriousEnd({ startAt: 1200, duration: 3000, knownDuration: 3600, playedSeconds: 1800 })).toBe(false)
+  })
+
+  it('sin duracion del navegador usa la guardada', () => {
+    expect(isSpuriousEnd({ startAt: 1200, duration: 0, knownDuration: 3600, playedSeconds: 2 })).toBe(true)
+  })
+
+  it('fin tras escuchar hasta el final: real', () => {
+    expect(isSpuriousEnd({ startAt: 1200, duration: 3600, knownDuration: 3600, playedSeconds: 2400 })).toBe(false)
+  })
+
+  it('reanudado cerca del final: real', () => {
+    expect(isSpuriousEnd({ startAt: 3580, duration: 3600, knownDuration: 3600, playedSeconds: 19 })).toBe(false)
+  })
+
+  it('sin posicion reanudada nunca es falso', () => {
+    expect(isSpuriousEnd({ startAt: 0, duration: 3600, playedSeconds: 1 })).toBe(false)
   })
 })

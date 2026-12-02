@@ -18,6 +18,20 @@ const describeMediaError = (error: MediaError | null): string => {
   }
 }
 
+export interface LoadInfo {
+  /** Duracion que dio el navegador al tener los metadatos. */
+  metaDuration: number
+  /** Duracion al posicionar (puede haberse corregido mientras se esperaba). */
+  duration: number
+  /** Posicion fijada. */
+  target: number
+  /** Si hubo que esperar a que la duracion cubriera la posicion guardada. */
+  waited: boolean
+}
+
+const DURATION_MARGIN_SECONDS = 2
+const DURATION_WAIT_MS = 4000
+
 /** WAV de 0,1 s de silencio para "desbloquear" el <audio> en iOS. */
 const buildSilentWav = (): string => {
   const sampleRate = 8000
@@ -243,15 +257,23 @@ export class AudioEngine {
     this.notify()
   }
 
-  /** Carga una URL y resuelve cuando hay metadatos (duracion) y se ha posicionado en `startAt`. */
-  load(url: string, startAt = 0): Promise<void> {
+  /**
+   * Carga una URL y resuelve cuando hay metadatos (duracion) y se ha
+   * posicionado en `startAt`. Devuelve lo que vio, para diagnostico.
+   */
+  load(url: string, startAt = 0): Promise<LoadInfo> {
     this.cancelPendingLoad?.()
     this.endUnlock()
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<LoadInfo>((resolve, reject) => {
       const audio = this.audio
+      let waitTimer: number | undefined
+      let metaDuration = 0
+      const currentDuration = () => (Number.isFinite(audio.duration) ? audio.duration : 0)
       const cleanup = () => {
-        audio.removeEventListener('loadedmetadata', onReady)
+        audio.removeEventListener('loadedmetadata', onMeta)
+        audio.removeEventListener('durationchange', onDurationChange)
         audio.removeEventListener('error', onError)
+        if (waitTimer !== undefined) window.clearTimeout(waitTimer)
         if (this.cancelPendingLoad === cancel) this.cancelPendingLoad = undefined
       }
       const cancel = () => {
@@ -259,22 +281,44 @@ export class AudioEngine {
         reject(new DOMException('Aborted', 'AbortError'))
       }
       this.cancelPendingLoad = cancel
-      const onReady = () => {
+      const finish = (waited: boolean) => {
         cleanup()
+        const duration = currentDuration()
+        let target = 0
         if (startAt > 0) {
-          const max = Number.isFinite(audio.duration) ? Math.max(0, audio.duration - 1) : startAt
-          const target = Math.min(startAt, max)
+          // Nunca se recorta al ultimo segundo: si la duracion sigue sin
+          // cuadrar, el navegador recorta y el reproductor detecta el falso fin.
+          target = duration > 0 && startAt > duration ? duration : startAt
           audio.currentTime = target
           this.ensurePosition(url, target)
         }
         this.notify()
-        resolve()
+        resolve({ metaDuration, duration, target, waited })
+      }
+      const durationCovers = () => {
+        const duration = currentDuration()
+        return duration <= 0 || startAt <= 0 || startAt < duration - DURATION_MARGIN_SECONDS
+      }
+      const onDurationChange = () => {
+        if (durationCovers()) finish(true)
+      }
+      const onMeta = () => {
+        metaDuration = currentDuration()
+        if (durationCovers()) {
+          finish(false)
+          return
+        }
+        // iOS puede dar al principio una duracion estimada mas corta que la real
+        // (MP3 sin cabecera exacta): se espera a que la corrija.
+        audio.removeEventListener('loadedmetadata', onMeta)
+        audio.addEventListener('durationchange', onDurationChange)
+        waitTimer = window.setTimeout(() => finish(true), DURATION_WAIT_MS)
       }
       const onError = () => {
         cleanup()
         reject(new Error(describeMediaError(audio.error)))
       }
-      audio.addEventListener('loadedmetadata', onReady)
+      audio.addEventListener('loadedmetadata', onMeta)
       audio.addEventListener('error', onError)
       audio.src = url
       audio.load()
