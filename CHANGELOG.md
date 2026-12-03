@@ -12,6 +12,26 @@ Politica actual de versiones (pre-1.0):
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-03
+
+### Added
+- Capitulos en un panel con altura segun el dispositivo y scroll propio: se coloca en el capitulo actual (o por el que se seguiria), lo sigue al cambiar sin mover la pagina y no se mueve durante 8 s si lo estas explorando. Boton "Ir al actual" cuando queda fuera de la vista.
+- "Continuar escuchando" y mini player muestran el capitulo ("12 de 40 · titulo"); la ficha indica "Vas por el 12 de 40".
+
+### Changed
+- Abrir la ficha de otro libro ya no detiene el que suena: muestra su punto guardado y solo se carga al usar los controles.
+- El boton de reproducir se comporta igual en todos los widgets mientras carga.
+
+### Fixed
+- Con el libro sin cargar (al reabrir la app), "Continuar" y el mini player median la posicion del capitulo contra la duracion del libro entero.
+- Continuar desde la biblioteca o una coleccion con el capitulo guardado terminado lo reiniciaba; ahora sigue en el siguiente, como la ficha.
+- La ficha mostraba un instante la posicion y el estado de otro libro, y abierta directamente podia quedarse sin cargar.
+- El capitulo actual muestra su avance real aunque ya estuviera marcado como leido.
+- Al cambiar de libro se guarda el punto del anterior.
+
+### Technical
+- `useBookPlayback` / `resolvePlaybackPoint`: unica fuente de datos y controles para los widgets. `ChapterList` extraida con filas memoizadas.
+
 ## [0.4.4] - 2026-12-02
 
 ### Added
