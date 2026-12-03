@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AudioTrack, ListeningProgress } from '../../domain/audiobook'
-import { isSpuriousEnd, resolveResumeIndex } from './resume'
+import { isSpuriousEnd, resolvePlaybackPoint, resolveResumeIndex } from './resume'
 
 const tracks = ['a', 'b', 'c'].map(
   (id, index): AudioTrack => ({ id, bookId: 'book', title: id, index, format: 'mp3' }),
@@ -68,5 +68,28 @@ describe('isSpuriousEnd', () => {
 
   it('sin posicion reanudada nunca es falso', () => {
     expect(isSpuriousEnd({ startAt: 0, duration: 3600, playedSeconds: 1 })).toBe(false)
+  })
+})
+
+describe('resolvePlaybackPoint', () => {
+  const timed = tracks.map((track) => ({ ...track, durationSeconds: 600 }))
+
+  it('sin cargar usa la duracion del capitulo, no la del libro', () => {
+    const point = resolvePlaybackPoint({ tracks: timed, saved: progress('b', false), totalDurationSeconds: 1800 })
+    expect(point).toMatchObject({ index: 1, position: 100, duration: 600 })
+  })
+
+  it('con el guardado terminado muestra el siguiente desde 0', () => {
+    expect(resolvePlaybackPoint({ tracks: timed, saved: progress('b', true) })).toMatchObject({ index: 2, position: 0 })
+  })
+
+  it('cargado manda el reproductor', () => {
+    const live = { trackId: 'c', position: 42, duration: 590 }
+    expect(resolvePlaybackPoint({ tracks: timed, saved: progress('a', false), live })).toMatchObject({ index: 2, position: 42, duration: 590 })
+  })
+
+  it('cargado sin duracion aun, usa la conocida', () => {
+    const live = { trackId: 'c', position: 42, duration: 0 }
+    expect(resolvePlaybackPoint({ tracks: timed, live }).duration).toBe(600)
   })
 })

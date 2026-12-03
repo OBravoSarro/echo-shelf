@@ -138,6 +138,11 @@ textarea {
     @apply pointer-events-none absolute left-4 right-0 top-0 h-px bg-white/[0.07];
   }
 
+  .scrollbar-subtle {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+  }
+
   /* Ruido de grano sutil para dar textura a los fondos */
   .noise::after {
     content: '';

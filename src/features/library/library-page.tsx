@@ -42,15 +42,15 @@ import { LargeTitle, SectionHeader } from '../../components/ui/large-title'
 import { ProgressRing } from '../../components/ui/progress-ring'
 import { SegmentedControl } from '../../components/ui/segmented-control'
 import { UserAvatar } from '../../components/ui/user-avatar'
-import { calculateListenedSeconds } from '../../lib/book-progress'
 import { hasFirebaseAuthConfig } from '../../lib/env'
-import { calculateBookProgressPercent } from '../../lib/book-progress'
 import { formatDurationCompact, formatHoursRatio } from '../../lib/format'
 import { useAuthStore } from '../auth/auth-store'
 import { usePlayerStore } from '../player/player-store'
 import { Scrubber } from '../../components/ui/scrubber'
 import { usePlaybackStatusLabel } from '../player/playback-status-label'
+import { useBookPlayback } from '../player/use-book-playback'
 import { useLibraryStore } from './library-store'
+import { useBookProgressGetter } from './use-book-progress'
 import { useResolvedCover } from './use-resolved-cover'
 import { CoverFlow } from './cover-flow'
 import { CollectionFilter } from '../collections/collection-filter'
@@ -98,18 +98,8 @@ export const LibraryPage = () => {
   const session = useAuthStore()
   const library = useLibraryStore()
   const activeBookId = usePlayerStore((state) => state.activeBookId)
-  const currentTrackId = usePlayerStore((state) => state.currentTrackId)
   const playing = usePlayerStore((state) => state.playing)
-  const pending = usePlayerStore((state) => state.pending)
-  const position = usePlayerStore((state) => state.position)
-  const duration = usePlayerStore((state) => state.duration)
-  const speed = usePlayerStore((state) => state.speed)
-  const loadBook = usePlayerStore((state) => state.loadBook)
-  const playPause = usePlayerStore((state) => state.playPause)
-  const prev = usePlayerStore((state) => state.prev)
-  const next = usePlayerStore((state) => state.next)
-  const seek = usePlayerStore((state) => state.seek)
-  const skip = usePlayerStore((state) => state.skip)
+  const getProgress = useBookProgressGetter()
   const reorderBooks = useLibraryStore((state) => state.reorderBooks)
   const setCollectionBookIds = useCollectionStore((state) => state.setBookIds)
 
@@ -173,28 +163,9 @@ export const LibraryPage = () => {
   }, [activeCollection, booksById, library.books, search])
   const isFiltering = Boolean(effectiveCollectionFilter) || Boolean(search.trim())
 
-  const getEffectiveProgress = (bookId: string) => {
-    const savedProgress = library.progressByBook[bookId]
-    if (activeBookId !== bookId || !currentTrackId) {
-      return savedProgress
-    }
-    if (!savedProgress && !playing && position <= 0) {
-      return undefined
-    }
-    return {
-      ...savedProgress,
-      bookId,
-      trackId: currentTrackId,
-      positionSeconds: position,
-      updatedAt: savedProgress?.updatedAt ?? new Date().toISOString(),
-      completed: false,
-      speed,
-    }
-  }
-
   // "Continuar escuchando" es global: no depende de la busqueda ni del filtro
   const continueListening = library.books
-    .map((book) => ({ book, progress: getEffectiveProgress(book.id) }))
+    .map((book) => ({ book, progress: getProgress(book.id).progress }))
     .filter((item) => Boolean(item.progress))
     .sort((a, b) => {
       const ta = a.progress?.updatedAt ?? ''
@@ -211,76 +182,8 @@ export const LibraryPage = () => {
     }))
   }
 
-  const handleContinuePlay = async (bookId: string, trackId?: string) => {
-    if (activeBookId === bookId) {
-      await playPause()
-      return
-    }
-    await loadBook(bookId, trackId, true)
-  }
-
-  const ensureBookLoaded = async (bookId: string, trackId?: string) => {
-    if (activeBookId === bookId) {
-      return true
-    }
-    await loadBook(bookId, trackId, false)
-    return usePlayerStore.getState().activeBookId === bookId
-  }
-
-  const handleContinuePrev = async (bookId: string, trackId?: string) => {
-    const ready = await ensureBookLoaded(bookId, trackId)
-    if (!ready) return
-    await prev()
-  }
-
-  const handleContinueNext = async (bookId: string, trackId?: string) => {
-    const ready = await ensureBookLoaded(bookId, trackId)
-    if (!ready) return
-    await next()
-  }
-
-  const handleContinueSkip = async (bookId: string, trackId: string | undefined, seconds: number) => {
-    const ready = await ensureBookLoaded(bookId, trackId)
-    if (!ready) return
-    skip(seconds)
-  }
-
-  const handleContinueSeek = async (bookId: string, trackId: string | undefined, seconds: number) => {
-    const ready = await ensureBookLoaded(bookId, trackId)
-    if (!ready) return
-    seek(seconds)
-  }
-
-  const getBookPercent = (bookId: string) => {
-    const { book, tracks, effectiveProgress } = getProgressContext(bookId)
-    if (!book) return 0
-    const readTrackIds = library.readTrackIdsByBook[bookId] ?? []
-
-    return calculateBookProgressPercent({
-      tracks,
-      totalDurationSeconds: book.totalDurationSeconds,
-      progress: effectiveProgress,
-      readTrackIds,
-    })
-  }
-
-  const getBookListenedSeconds = (bookId: string) => {
-    const { book, tracks, effectiveProgress } = getProgressContext(bookId)
-    const readTrackIds = library.readTrackIdsByBook[bookId] ?? []
-    return calculateListenedSeconds({
-      tracks,
-      progress: effectiveProgress,
-      readTrackIds,
-      totalDurationSeconds: book?.totalDurationSeconds,
-    })
-  }
-
-  const getProgressContext = (bookId: string) => {
-    const book = library.books.find((item) => item.id === bookId)
-    const tracks = library.tracksByBook[bookId] ?? []
-    const effectiveProgress = getEffectiveProgress(bookId)
-    return { book, tracks, effectiveProgress }
-  }
+  const getBookPercent = (bookId: string) => getProgress(bookId).percent
+  const getBookListenedSeconds = (bookId: string) => getProgress(bookId).listenedSeconds
 
   // libro para el sticky: el activo si está en continueListening, si no el primero
   const stickyItem =
@@ -299,15 +202,7 @@ export const LibraryPage = () => {
           {stickyItem && showSticky && (
             <StickyMiniPlayer
               book={stickyItem.book}
-              progress={stickyItem.progress}
               source={library.source}
-              activeBookId={activeBookId}
-              playing={playing}
-              pending={pending}
-              position={position}
-              duration={duration}
-              percent={getBookPercent(stickyItem.book.id)}
-              onPlay={() => void handleContinuePlay(stickyItem.book.id, stickyItem.progress?.trackId)}
               onNavigate={() => navigate(`/player/${stickyItem.book.id}`)}
               reduceMotion={reduceMotion ?? false}
             />
@@ -401,30 +296,11 @@ export const LibraryPage = () => {
           <Reveal>
             <SectionHeader eyebrow="Ahora" title="Continuar escuchando" />
           </Reveal>
-          {continueListening.map(({ book, progress }) => {
-            const isActive = activeBookId === book.id
-            return (
-              <Reveal key={book.id} delay={0.05}>
-                <ContinueHero
-                  book={book}
-                  source={library.source}
-                  isActive={isActive}
-                  playing={playing}
-                  pending={pending}
-                  positionSeconds={isActive ? position : (progress?.positionSeconds ?? 0)}
-                  totalSeconds={Math.max(1, isActive && duration > 0 ? duration : book.totalDurationSeconds)}
-                  percent={getBookPercent(book.id)}
-                  listenedSeconds={getBookListenedSeconds(book.id)}
-                  onNavigate={() => navigate(`/player/${book.id}`)}
-                  onPlay={() => void handleContinuePlay(book.id, progress?.trackId)}
-                  onPrev={() => void handleContinuePrev(book.id, progress?.trackId)}
-                  onNext={() => void handleContinueNext(book.id, progress?.trackId)}
-                  onSkip={(seconds) => void handleContinueSkip(book.id, progress?.trackId, seconds)}
-                  onSeek={(seconds) => void handleContinueSeek(book.id, progress?.trackId, seconds)}
-                />
-              </Reveal>
-            )
-          })}
+          {continueListening.map(({ book }) => (
+            <Reveal key={book.id} delay={0.05}>
+              <ContinueHero book={book} source={library.source} onNavigate={() => navigate(`/player/${book.id}`)} />
+            </Reveal>
+          ))}
         </section>
       )}
 
@@ -597,39 +473,9 @@ export const LibraryPage = () => {
 
 // ─── Continue Listening Hero ──────────────────────────────────────────────────
 
-const ContinueHero = ({
-  book,
-  source,
-  isActive,
-  playing,
-  pending,
-  positionSeconds,
-  totalSeconds,
-  percent,
-  listenedSeconds,
-  onNavigate,
-  onPlay,
-  onPrev,
-  onNext,
-  onSkip,
-  onSeek,
-}: {
-  book: Audiobook
-  source: 'drive'
-  isActive: boolean
-  playing: boolean
-  pending: boolean
-  positionSeconds: number
-  totalSeconds: number
-  percent: number
-  listenedSeconds: number
-  onNavigate: () => void
-  onPlay: () => void
-  onPrev: () => void
-  onNext: () => void
-  onSkip: (seconds: number) => void
-  onSeek: (seconds: number) => void
-}) => {
+const ContinueHero = ({ book, source, onNavigate }: { book: Audiobook; source: 'drive'; onNavigate: () => void }) => {
+  const { track, index, trackCount, position, duration, percent, listenedSeconds, isActive, playing: isPlaying, pending, controls } = useBookPlayback(book.id)
+  const statusLabel = usePlaybackStatusLabel()
   const reduceMotion = useReducedMotion()
   const cover = useResolvedCover({ bookId: book.id, source, coverFileId: book.coverFileId, coverUrl: book.coverUrl })
   const ref = useRef<HTMLElement>(null)
@@ -638,8 +484,6 @@ const ContinueHero = ({
   const backdropY = useTransform(scrollYProgress, [0, 1], [-50, 50])
   const backdropScale = useTransform(scrollYProgress, [0, 0.5, 1], [1.35, 1.2, 1.35])
   const coverY = useTransform(scrollYProgress, [0, 1], [36, -36])
-  const disabled = pending && isActive
-  const isPlaying = isActive && playing
 
   return (
     <article
@@ -648,7 +492,7 @@ const ContinueHero = ({
       onClick={onNavigate}
       role="button"
       tabIndex={0}
-      onKeyDown={(event) => event.key === 'Enter' && onNavigate()}
+      onKeyDown={(event) => event.key === 'Enter' && event.target === event.currentTarget && onNavigate()}
     >
       {/* Fondo: portada ampliada, desenfocada y saturada (estilo Apple Music) */}
       <motion.div
@@ -689,6 +533,11 @@ const ContinueHero = ({
             </p>
             <h4 className="text-display text-3xl leading-[1.05] sm:text-[2.6rem]">{book.title}</h4>
             <p className="text-[15px] text-white/60">{book.author}</p>
+            {track && (
+              <p className={`truncate text-[13px] ${isActive && statusLabel ? 'text-accent-cyan' : 'text-white/70'}`}>
+                {isActive && statusLabel ? statusLabel : `${index + 1} de ${trackCount} · ${track.title}`}
+              </p>
+            )}
             <div className="flex items-center gap-2 pt-1">
               <ProgressRing percent={percent} size={34} strokeWidth={3} label={`Porcentaje leido de ${book.title}`} />
               <span className="text-xs tabular-nums text-white/55">{formatHoursRatio(listenedSeconds, book.totalDurationSeconds)}</span>
@@ -696,15 +545,15 @@ const ContinueHero = ({
           </div>
 
           <div onClick={(event) => event.stopPropagation()}>
-            <Scrubber value={positionSeconds} max={totalSeconds} onSeek={onSeek} label={`Progreso de ${book.title}`} timeClassName="text-[11px] text-white/45" />
+            <Scrubber value={position} max={duration} onSeek={(seconds) => void controls.seek(seconds)} label="Progreso del capitulo" timeClassName="text-[11px] text-white/45" />
           </div>
 
           <div className="flex items-center justify-center gap-2 sm:justify-start sm:gap-3" onClick={(event) => event.stopPropagation()}>
-            <IconButton onClick={() => onSkip(-15)} disabled={disabled} label="Retroceder 15 segundos" text="-15s" />
-            <IconButton onClick={onPrev} disabled={disabled} label="Pista anterior" icon={<SkipBack className="size-4" fill="currentColor" />} />
-            <PlayButton onClick={onPlay} disabled={disabled} isActive={isActive} playing={playing} />
-            <IconButton onClick={onNext} disabled={disabled} label="Pista siguiente" icon={<SkipForward className="size-4" fill="currentColor" />} />
-            <IconButton onClick={() => onSkip(15)} disabled={disabled} label="Avanzar 15 segundos" text="+15s" />
+            <IconButton onClick={() => void controls.skip(-15)} label="Retroceder 15 segundos" text="-15s" />
+            <IconButton onClick={() => void controls.prev()} label="Pista anterior" icon={<SkipBack className="size-4" fill="currentColor" />} />
+            <PlayButton onClick={() => void controls.toggle()} pending={pending} playing={isPlaying} />
+            <IconButton onClick={() => void controls.next()} label="Pista siguiente" icon={<SkipForward className="size-4" fill="currentColor" />} />
+            <IconButton onClick={() => void controls.skip(15)} label="Avanzar 15 segundos" text="+15s" />
           </div>
         </div>
       </div>
@@ -755,7 +604,7 @@ const SortableBookCard = ({
       onClick={onNavigate}
       role="button"
       tabIndex={0}
-      onKeyDown={(e) => e.key === 'Enter' && onNavigate()}
+      onKeyDown={(e) => e.key === 'Enter' && e.target === e.currentTarget && onNavigate()}
       style={{
         transform: CSS.Transform.toString(transform),
         transition,
@@ -844,7 +693,7 @@ const GridBookCard = ({
       onClick={onNavigate}
       role="button"
       tabIndex={0}
-      onKeyDown={(e) => e.key === 'Enter' && onNavigate()}
+      onKeyDown={(e) => e.key === 'Enter' && e.target === e.currentTarget && onNavigate()}
       style={{
         transform: CSS.Transform.toString(transform),
         transition,
@@ -931,7 +780,7 @@ const SimpleBookRow = ({
       className={`grouped-row w-full text-left transition-colors duration-300 ${isDragging ? 'bg-white/[0.1]' : 'hover:bg-white/[0.05] active:bg-white/[0.08]'}`}
       role="button"
       tabIndex={0}
-      onKeyDown={(event) => event.key === 'Enter' && onNavigate()}
+      onKeyDown={(event) => event.key === 'Enter' && event.target === event.currentTarget && onNavigate()}
       style={{
         transform: CSS.Transform.toString(transform),
         transition,
@@ -977,42 +826,20 @@ const SimpleBookRow = ({
 
 // ─── Sticky Mini Player ────────────────────────────────────────────────────────
 
-type Book = ReturnType<typeof useLibraryStore.getState>['books'][number]
-type Progress = ReturnType<typeof useLibraryStore.getState>['progressByBook'][string]
-
 const StickyMiniPlayer = ({
   book,
-  progress,
   source,
-  activeBookId,
-  playing,
-  pending,
-  position,
-  duration,
-  percent,
-  onPlay,
   onNavigate,
   reduceMotion,
 }: {
-  book: Book
-  progress?: Progress
+  book: Audiobook
   source: 'drive'
-  activeBookId: string | undefined
-  playing: boolean
-  pending: boolean
-  position: number
-  duration: number
-  percent: number
-  onPlay: () => void
   onNavigate: () => void
   reduceMotion: boolean
 }) => {
-  const isActive = activeBookId === book.id
-  const disabled = pending && isActive
+  const { track, index, trackCount, position, duration, percent, isActive, playing, pending, controls } = useBookPlayback(book.id)
   const statusLabel = usePlaybackStatusLabel()
-  const positionSeconds = isActive ? position : (progress?.positionSeconds ?? 0)
-  const totalSeconds = Math.max(1, isActive && duration > 0 ? duration : book.totalDurationSeconds)
-  const progressPct = Math.min(100, (positionSeconds / totalSeconds) * 100)
+  const progressPct = duration > 0 ? Math.min(100, (position / duration) * 100) : 0
 
   return (
     <motion.div
@@ -1027,7 +854,7 @@ const StickyMiniPlayer = ({
         onClick={onNavigate}
         role="button"
         tabIndex={0}
-        onKeyDown={(e) => e.key === 'Enter' && onNavigate()}
+        onKeyDown={(e) => e.key === 'Enter' && e.target === e.currentTarget && onNavigate()}
         aria-label={`Abrir reproductor de ${book.title}`}
       >
         <div
@@ -1045,24 +872,23 @@ const StickyMiniPlayer = ({
           />
           <div className="min-w-0 flex-1">
             <p className="flex items-center gap-2 truncate text-[13px] font-semibold tracking-tight">
-              {isActive && playing && <EqualizerBars active className="text-accent-cyan" />}
+              {playing && <EqualizerBars active className="text-accent-cyan" />}
               <span className="truncate">{book.title}</span>
             </p>
             <p className={`truncate text-[11px] ${isActive && statusLabel ? 'text-accent-cyan' : 'text-white/50'}`}>
-              {isActive && statusLabel ? statusLabel : book.author}
+              {isActive && statusLabel ? statusLabel : track ? `${index + 1} de ${trackCount} · ${track.title}` : book.author}
             </p>
           </div>
           <ProgressRing percent={percent} size={30} strokeWidth={2.5} label={`Progreso ${book.title}`} />
           <motion.button
             type="button"
-            onClick={(e) => { e.stopPropagation(); onPlay() }}
-            disabled={disabled}
+            onClick={(e) => { e.stopPropagation(); void controls.toggle() }}
             whileTap={reduceMotion ? undefined : { scale: 0.86 }}
             transition={{ type: 'spring', stiffness: 400, damping: 18 }}
-            aria-label={isActive && playing ? 'Pausar' : 'Reproducir'}
+            aria-label={playing ? 'Pausar' : 'Reproducir'}
             className="ml-0.5 inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-white text-black disabled:opacity-60"
           >
-            <PlayPauseIcon pending={disabled} playing={isActive && playing} className="size-4" />
+            <PlayPauseIcon pending={pending} playing={playing} className="size-4" />
           </motion.button>
         </div>
       </div>
@@ -1095,13 +921,11 @@ const PlayPauseIcon = ({ pending, playing, className }: { pending: boolean; play
 
 const PlayButton = ({
   onClick,
-  disabled,
-  isActive,
+  pending,
   playing,
 }: {
   onClick: () => void
-  disabled?: boolean
-  isActive: boolean
+  pending: boolean
   playing: boolean
 }) => {
   const reduceMotion = useReducedMotion()
@@ -1109,14 +933,13 @@ const PlayButton = ({
     <motion.button
       type="button"
       onClick={onClick}
-      disabled={disabled}
       whileTap={reduceMotion ? undefined : { scale: 0.88 }}
       whileHover={reduceMotion ? undefined : { scale: 1.07 }}
       transition={{ type: 'spring', stiffness: 400, damping: 18 }}
-      aria-label={isActive && playing ? 'Pausar' : 'Reproducir'}
+      aria-label={playing ? 'Pausar' : 'Reproducir'}
       className="inline-flex size-16 items-center justify-center rounded-full bg-white text-black shadow-[0_12px_32px_-8px_rgba(255,255,255,0.45)] disabled:opacity-70"
     >
-      <PlayPauseIcon pending={Boolean(disabled)} playing={isActive && playing} className="size-6" />
+      <PlayPauseIcon pending={pending} playing={playing} className="size-6" />
     </motion.button>
   )
 }

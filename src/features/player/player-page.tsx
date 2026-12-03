@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion, useScroll, useTransform } from 'framer-motion'
-import { AlertCircle, CheckCircle2, ChevronLeft, Circle, Download, Gauge, HardDriveDownload, Layers, LoaderCircle, Pause, Pencil, Play, RefreshCw, SkipBack, SkipForward, Trash2 } from 'lucide-react'
+import { ChevronLeft, Download, Gauge, Layers, LoaderCircle, Pause, Pencil, Play, SkipBack, SkipForward } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
@@ -10,22 +10,17 @@ import { SegmentedControl } from '../../components/ui/segmented-control'
 import { Sheet } from '../../components/ui/sheet'
 import { Scrubber } from '../../components/ui/scrubber'
 import { useFinePointer } from '../../components/motion/use-fine-pointer'
-import {
-  calculateBookProgressPercent,
-  calculateListenedSeconds,
-  calculateTrackProgressPercent,
-  resolveTrackDurationSeconds,
-} from '../../lib/book-progress'
-import { formatHoursRatio, formatSeconds } from '../../lib/format'
+import { formatHoursRatio } from '../../lib/format'
 import { CollectionPicker } from '../collections/collection-picker'
 import { useCollectionStore } from '../collections/collection-store'
 import { useLibraryStore } from '../library/library-store'
 import { useResolvedCover } from '../library/use-resolved-cover'
 import { useDownloadStore } from '../downloads/download-store'
 import { type EnrichedMetadataCandidate, searchBookMetadata } from '../metadata/book-enrichment'
+import { ChapterList } from './chapter-list'
 import { usePlayerStore } from './player-store'
 import { PlaybackStatus } from './playback-status'
-import { percentOf } from './playback-status-label'
+import { useBookPlayback } from './use-book-playback'
 
 const SPEEDS = [0.9, 1, 1.15, 1.3, 1.5, 1.75, 2]
 const EASE_OUT = [0.16, 1, 0.3, 1] as const
@@ -50,32 +45,25 @@ export const PlayerPage = () => {
   const library = useLibraryStore()
   const updateBookMetadata = useLibraryStore((state) => state.updateBookMetadata)
   const readTrackIdsByBook = useLibraryStore((state) => state.readTrackIdsByBook)
-  const markTrackRead = useLibraryStore((state) => state.markTrackRead)
   const enqueueBook = useDownloadStore((state) => state.enqueueBook)
-  const enqueueTrack = useDownloadStore((state) => state.enqueueTrack)
-  const removeTrackDownload = useDownloadStore((state) => state.removeTrackDownload)
-  const downloadedTrackIds = useDownloadStore((state) => state.downloadedTrackIds)
-  const jobs = useDownloadStore((state) => state.jobs)
   const activeBookId = usePlayerStore((state) => state.activeBookId)
-  const currentTrackId = usePlayerStore((state) => state.currentTrackId)
-  const playing = usePlayerStore((state) => state.playing)
-  const position = usePlayerStore((state) => state.position)
-  const duration = usePlayerStore((state) => state.duration)
-  const speed = usePlayerStore((state) => state.speed)
-  const pending = usePlayerStore((state) => state.pending)
-  const loadStatus = usePlayerStore((state) => state.loadStatus)
-  const cancelLoad = usePlayerStore((state) => state.cancelLoad)
   const loadBook = usePlayerStore((state) => state.loadBook)
-  const playPause = usePlayerStore((state) => state.playPause)
-  const seek = usePlayerStore((state) => state.seek)
-  const skip = usePlayerStore((state) => state.skip)
-  const setSpeed = usePlayerStore((state) => state.setSpeed)
-  const next = usePlayerStore((state) => state.next)
-  const prev = usePlayerStore((state) => state.prev)
+  const {
+    track,
+    index: trackIndex,
+    position,
+    duration,
+    percent: readPercent,
+    listenedSeconds,
+    isActive,
+    playing: isPlayingThis,
+    pending,
+    speed,
+    controls,
+  } = useBookPlayback(bookId ?? '')
   const book = library.books.find((item) => item.id === bookId)
   const tracks = bookId ? library.tracksByBook[bookId] ?? [] : []
-  const savedProgress = bookId ? library.progressByBook[bookId] : undefined
-  const activeTrack = tracks.find((track) => track.id === currentTrackId)
+  const hasTracks = tracks.length > 0
   const readTrackIds = readTrackIdsByBook[bookId ?? ''] ?? []
   const cover = useResolvedCover({
     bookId: book?.id,
@@ -121,10 +109,13 @@ export const PlayerPage = () => {
   }, [book])
 
   useEffect(() => {
-    if (!bookId) return
-    if (activeBookId === bookId) return
+    if (!bookId || !hasTracks || activeBookId === bookId) return
+    // Consultar la ficha de otro libro no debe cortar el que esta sonando: se
+    // ve su punto guardado y solo se carga al usar los controles.
+    const { playing, pending } = usePlayerStore.getState()
+    if (playing || (pending && activeBookId)) return
     void loadBook(bookId)
-  }, [activeBookId, bookId, loadBook])
+  }, [activeBookId, bookId, hasTracks, loadBook])
 
   const { scrollY } = useScroll()
   // Parallax: la portada se adelanta al scroll y se aleja (zoom-out) dando profundidad
@@ -141,32 +132,6 @@ export const PlayerPage = () => {
       </section>
     )
   }
-
-  const playerProgress =
-    activeBookId === bookId && currentTrackId
-      ? {
-          ...savedProgress,
-          bookId,
-          trackId: currentTrackId,
-          positionSeconds: position,
-          updatedAt: savedProgress?.updatedAt ?? 'live',
-          completed: false,
-          speed: speed ?? 1,
-        }
-      : savedProgress
-  const readPercent = calculateBookProgressPercent({
-    tracks,
-    totalDurationSeconds: book.totalDurationSeconds,
-    progress: playerProgress,
-    readTrackIds,
-  })
-  const listenedSeconds = calculateListenedSeconds({
-    tracks,
-    progress: playerProgress,
-    readTrackIds,
-    totalDurationSeconds: book.totalDurationSeconds,
-  })
-  const isPlayingThis = playing && activeBookId === bookId
 
   const saveMetadata = async () => {
     const yearNumber = Number(draftPublishedYear)
@@ -275,7 +240,7 @@ export const PlayerPage = () => {
             >
               <p className="text-eyebrow inline-flex items-center gap-2 text-white/60">
                 <EqualizerBars active={isPlayingThis} className="text-white" />
-                <span className="truncate">{activeTrack?.title ?? 'Sin pista activa'}</span>
+                <span className="truncate">{track ? track.title : 'Sin capitulos'}</span>
               </p>
               <h1 className="text-display text-[2rem] leading-[1.05] sm:text-[2.6rem]">{book.title}</h1>
               <p className="text-[15px] text-white/65">{book.author} · {book.narrator}</p>
@@ -310,21 +275,21 @@ export const PlayerPage = () => {
 
             {/* Scrubber */}
             <div className="mt-6">
-              <Scrubber value={position} max={duration} onSeek={seek} label="Progreso del capitulo" />
+              <Scrubber value={position} max={duration} onSeek={(seconds) => void controls.seek(seconds)} label="Progreso del capitulo" />
             </div>
 
             {/* Transporte */}
             <div className="mt-6 flex items-center justify-center gap-3 sm:gap-5">
-              <TransportButton onClick={() => skip(-15)} label="Back 15s">
+              <TransportButton onClick={() => void controls.skip(-15)} label="Retroceder 15 segundos">
                 <span className="text-[12px] font-semibold tabular-nums">-15</span>
               </TransportButton>
-              <TransportButton onClick={() => prev()} label="Previous" bare>
+              <TransportButton onClick={() => void controls.prev()} label="Capitulo anterior" bare>
                 <SkipBack className="size-7" fill="currentColor" />
               </TransportButton>
               <motion.button
                 type="button"
-                onClick={() => playPause()}
-                aria-label={playing ? 'Pause' : 'Play'}
+                onClick={() => void controls.toggle()}
+                aria-label={isPlayingThis ? 'Pausar' : 'Reproducir'}
                 whileTap={reduceMotion ? undefined : { scale: 0.86 }}
                 whileHover={reduceMotion ? undefined : { scale: 1.06 }}
                 transition={{ type: 'spring', stiffness: 400, damping: 18 }}
@@ -332,16 +297,16 @@ export const PlayerPage = () => {
               >
                 <AnimatePresence mode="popLayout" initial={false}>
                   <motion.span
-                    key={pending && activeBookId === bookId ? 'pending' : playing ? 'pause' : 'play'}
+                    key={pending ? 'pending' : isPlayingThis ? 'pause' : 'play'}
                     initial={reduceMotion ? false : { scale: 0.3, opacity: 0, rotate: -60 }}
                     animate={{ scale: 1, opacity: 1, rotate: 0 }}
                     exit={reduceMotion ? undefined : { scale: 0.3, opacity: 0, rotate: 60 }}
                     transition={{ type: 'spring', stiffness: 500, damping: 26 }}
                     className="inline-flex"
                   >
-                    {pending && activeBookId === bookId ? (
+                    {pending ? (
                       <LoaderCircle className="size-8 animate-spin" />
-                    ) : playing ? (
+                    ) : isPlayingThis ? (
                       <Pause className="size-8" fill="currentColor" />
                     ) : (
                       <Play className="size-8 translate-x-[2px]" fill="currentColor" />
@@ -349,10 +314,10 @@ export const PlayerPage = () => {
                   </motion.span>
                 </AnimatePresence>
               </motion.button>
-              <TransportButton onClick={() => next()} label="Next" bare>
+              <TransportButton onClick={() => void controls.next()} label="Capitulo siguiente" bare>
                 <SkipForward className="size-7" fill="currentColor" />
               </TransportButton>
-              <TransportButton onClick={() => skip(15)} label="Forward 15s">
+              <TransportButton onClick={() => void controls.skip(15)} label="Avanzar 15 segundos">
                 <span className="text-[12px] font-semibold tabular-nums">+15</span>
               </TransportButton>
             </div>
@@ -365,13 +330,13 @@ export const PlayerPage = () => {
               <SegmentedControl
                 layoutId="player-speed"
                 value={String(speed)}
-                onChange={(value) => setSpeed(Number(value))}
+                onChange={(value) => void controls.setSpeed(Number(value))}
                 options={SPEEDS.map((value) => ({ value: String(value), label: `${value}x` }))}
                 className="justify-center"
               />
             </div>
 
-            <PlaybackStatus />
+            {isActive && <PlaybackStatus />}
           </div>
 
           {/* Capítulos */}
@@ -384,7 +349,7 @@ export const PlayerPage = () => {
               className="mb-4 flex items-end justify-between gap-2"
             >
               <div>
-                <p className="text-eyebrow mb-1">{tracks.length} pistas</p>
+                <p className="text-eyebrow mb-1">{track ? `Vas por el ${trackIndex + 1} de ${tracks.length}` : `${tracks.length} pistas`}</p>
                 <h2 className="text-display text-2xl">Capitulos</h2>
               </div>
               {book.source === 'drive' && (
@@ -399,190 +364,17 @@ export const PlayerPage = () => {
                 </button>
               )}
             </motion.div>
-            <motion.div
-              className="grouped"
-              // Se anima en cuanto asoma el borde superior de la lista (no un % de su
-              // altura, que con muchos capitulos obligaba a hacer mucho scroll).
-              initial="hidden"
-              whileInView="visible"
-              viewport={{ once: true, amount: 0, margin: '0px 0px -40px 0px' }}
-              variants={reduceMotion ? undefined : { hidden: {}, visible: {} }}
-            >
-              {tracks.map((track, index) => {
-                const trackDuration = resolveTrackDurationSeconds({
-                  track,
-                  totalDurationSeconds: book.totalDurationSeconds,
-                  trackCount: tracks.length,
-                })
-                const trackProgress = calculateTrackProgressPercent({
-                  track,
-                  tracks,
-                  progress: playerProgress,
-                  readTrackIds,
-                  totalDurationSeconds: book.totalDurationSeconds,
-                })
-                const isCurrent = track.id === currentTrackId
-                const isRead = readTrackIds.includes(track.id)
-                const isLoading = isCurrent && pending && loadStatus.trackId === track.id
-                const job = jobs.find((item) => item.trackId === track.id)
-                // Progreso de carga en la propia fila: al reproducir algo no descargado
-                // o mientras se descarga/precarga en segundo plano.
-                const fetchingForPlayback = isLoading && loadStatus.phase === 'downloading'
-                const fetchPercent = fetchingForPlayback
-                  ? percentOf(loadStatus)
-                  : job?.status === 'running'
-                    ? Math.round((job.progress || 0) * 100)
-                    : undefined
-                const showFetchBar = fetchingForPlayback || job?.status === 'running'
-                return (
-                  <motion.div
-                    key={track.id}
-                    custom={index}
-                    // Escalonado con tope: en libros con muchos capitulos no se eterniza
-                    variants={
-                      reduceMotion
-                        ? undefined
-                        : {
-                            hidden: { opacity: 0, x: -12 },
-                            visible: (i: number) => ({ opacity: 1, x: 0, transition: { duration: 0.5, ease: EASE_OUT, delay: 0.05 + Math.min(i, 16) * 0.03 } }),
-                          }
-                    }
-                    className={`grouped-row text-sm transition-colors duration-300 ${isCurrent ? 'bg-white/[0.1]' : 'hover:bg-white/[0.05]'}`}
-                  >
-                    {/* Barra de progreso del capítulo como fondo sutil */}
-                    {trackProgress > 0 && trackProgress < 100 && (
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-y-0 left-0 bg-white/[0.04]"
-                        style={{ width: `${trackProgress}%` }}
-                      />
-                    )}
-                    {/* Barra de carga del audio en el borde inferior de la fila */}
-                    <AnimatePresence>
-                      {showFetchBar && (
-                        <motion.span
-                          aria-hidden="true"
-                          initial={{ opacity: 0 }}
-                          animate={{ opacity: 1 }}
-                          exit={{ opacity: 0 }}
-                          className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] overflow-hidden bg-white/[0.06]"
-                        >
-                          <span
-                            className={`absolute inset-y-0 left-0 bg-accent-cyan transition-[width] duration-300 ease-out ${fetchPercent === undefined ? 'w-1/4 animate-pulse' : ''}`}
-                            style={fetchPercent === undefined ? undefined : { width: `${Math.max(2, fetchPercent)}%` }}
-                          />
-                        </motion.span>
-                      )}
-                    </AnimatePresence>
-                    <span className="relative grid w-6 shrink-0 place-items-center text-xs tabular-nums text-white/35">
-                      {isLoading ? (
-                        <LoaderCircle className="size-3.5 animate-spin text-accent-cyan" />
-                      ) : isCurrent ? (
-                        <EqualizerBars active={isPlayingThis} className="text-accent-cyan" />
-                      ) : (
-                        index + 1
-                      )}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => loadBook(bookId, track.id, true)}
-                      className={`relative min-w-0 flex-1 truncate text-left ${isCurrent ? 'font-semibold text-white' : isRead ? 'text-white/45' : 'text-white/85'}`}
-                    >
-                      {track.title}
-                    </button>
-                    <span className="relative ml-2 flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void markTrackRead(bookId, track.id, !isRead)
-                        }}
-                        className={`rounded-full p-2 sm:p-1 transition ${isRead ? 'text-emerald-300 hover:text-emerald-200' : 'text-white/30 hover:text-white'}`}
-                        aria-label={isRead ? 'Marcar capitulo como no leido' : 'Marcar capitulo como leido'}
-                        title={isRead ? 'Marcado como leido' : 'Marcar como leido'}
-                      >
-                        {isRead ? <CheckCircle2 className="size-4" /> : <Circle className="size-4" />}
-                      </button>
-                      <span className="hidden w-8 text-right text-[10px] tabular-nums text-white/40 sm:inline">{Math.round(trackProgress)}%</span>
-                      <span className="w-12 text-right text-xs tabular-nums text-white/50">{formatSeconds(trackDuration)}</span>
-                      {(() => {
-                        if (fetchingForPlayback && !job) {
-                          return (
-                            <button
-                              type="button"
-                              onClick={cancelLoad}
-                              className="inline-flex items-center gap-1 rounded-full p-2 text-accent-cyan sm:p-1"
-                              aria-label="Cancelar carga del capitulo"
-                            >
-                              <LoaderCircle className="size-3.5 animate-spin" />
-                              {fetchPercent !== undefined && <span className="text-[10px] tabular-nums">{fetchPercent}%</span>}
-                            </button>
-                          )
-                        }
-                        if (downloadedTrackIds.includes(track.id)) {
-                          return (
-                            <>
-                              <HardDriveDownload className="size-3.5 text-emerald-300" />
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  void removeTrackDownload(track.id)
-                                }}
-                                className="rounded-full p-2 sm:p-1 text-white/40 transition hover:text-white"
-                                aria-label="Eliminar descarga"
-                              >
-                                <Trash2 className="size-3.5" />
-                              </button>
-                            </>
-                          )
-                        }
-                        if (job?.status === 'running') {
-                          return (
-                            <span className="inline-flex items-center gap-1 text-accent-cyan">
-                              <LoaderCircle className="size-3.5 animate-spin" />
-                              <span className="text-[10px] tabular-nums">{Math.round((job.progress || 0) * 100)}%</span>
-                            </span>
-                          )
-                        }
-                        if (job?.status === 'queued') {
-                          return (
-                            <span className="inline-flex items-center gap-1 text-accent-cyan">
-                              <LoaderCircle className="size-3.5 animate-spin" />
-                            </span>
-                          )
-                        }
-                        if (job?.status === 'error') {
-                          return (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void enqueueTrack(bookId, track.id)
-                              }}
-                              className="inline-flex items-center gap-1 rounded-full p-2 sm:p-1 text-rose-300 hover:text-rose-200"
-                              aria-label="Reintentar descarga"
-                            >
-                              <AlertCircle className="size-3.5" />
-                              <RefreshCw className="size-3.5" />
-                            </button>
-                          )
-                        }
-                        return (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              void enqueueTrack(bookId, track.id)
-                            }}
-                            className="rounded-full p-2 sm:p-1 text-white/40 transition hover:text-white"
-                            aria-label="Descargar capitulo"
-                          >
-                            <Download className="size-3.5" />
-                          </button>
-                        )
-                      })()}
-                    </span>
-                  </motion.div>
-                )
-              })}
-            </motion.div>
+            <ChapterList
+              bookId={bookId}
+              tracks={tracks}
+              totalDurationSeconds={book.totalDurationSeconds}
+              readTrackIds={readTrackIds}
+              targetTrackId={track?.id}
+              isActive={isActive}
+              playing={isPlayingThis}
+              position={position}
+              duration={duration}
+            />
 
             {book.description?.trim() && (
               <div className="mt-8">

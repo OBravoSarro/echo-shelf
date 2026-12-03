@@ -556,7 +556,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       prefetchRequested.clear()
       lastMetadataKey = undefined
     }
-    if (sameBook && get().playing) void saveProgress()
+    // Tambien al cambiar de libro: no perder los ultimos segundos del anterior.
+    if (get().playing) void saveProgress()
     audioEngine.setQueue(tracks, index)
     const speed = progress?.speed ?? get().speed ?? 1
     audioEngine.setSpeed(speed)

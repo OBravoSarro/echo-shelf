@@ -102,7 +102,7 @@ export const CollectionDetailPage = () => {
       await playPause()
       return
     }
-    await loadBook(target.book.id, target.progress?.trackId, true)
+    await loadBook(target.book.id, undefined, true)
   }
 
   const openBook = (book: Audiobook) =>
@@ -215,9 +215,8 @@ export const CollectionDetailPage = () => {
                 <motion.button
                   type="button"
                   onClick={() => void playTarget()}
-                  disabled={pending && targetIsActive}
                   whileTap={reduceMotion ? undefined : { scale: 0.94 }}
-                  className="btn-primary min-w-0 disabled:opacity-70"
+                  className="btn-primary min-w-0"
                 >
                   {pending && targetIsActive ? (
                     <LoaderCircle className="size-4 animate-spin" />
