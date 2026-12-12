@@ -12,6 +12,17 @@ Politica actual de versiones (pre-1.0):
 
 ## [Unreleased]
 
+### Added
+- Exportar los metadatos del libro a un `metadata.json` en su carpeta de Drive ("Guardar y exportar a Drive" en el editor). Crea el fichero o actualiza el existente.
+- Si la carpeta del libro ya tiene un `metadata.json`, sus datos (titulo, autor, narrador, descripcion, editorial, ano, generos, ISBN y portada externa) se usan como valores por defecto del libro y del formulario, igual que la portada. Prioridad: inferido de la carpeta < `metadata.json` < edicion local. Se lee en segundo plano y se guarda una copia local que se renueva solo si el fichero cambia en Drive.
+
+
+### Changed
+- El permiso de Google Drive pasa de solo lectura a lectura y escritura (`drive`) para poder guardar el `metadata.json`. Quien ya tenia Drive vinculado debe reconectar una vez; la app lo indica al exportar si falta el permiso.
+
+### Fixed
+- Guardar un parche parcial de metadatos borraba titulo, autor, narrador o ISBN que el parche no mencionaba.
+
 ## [0.5.0] - 2026-12-03
 
 ### Added

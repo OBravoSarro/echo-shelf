@@ -1,6 +1,7 @@
 import type { Audiobook, AudioTrack } from '../../domain/audiobook'
 import { naturalCompare } from '../../lib/format'
 import type { DriveFile } from '../../infrastructure/google-drive/types'
+import { BOOK_METADATA_FILE_NAME } from '../metadata/book-metadata-file'
 
 const AUDIO_EXTENSIONS = ['.mp3', '.m4a', '.m4b', '.aac', '.ogg', '.opus']
 const FALLBACK_TRACK_DURATION_SECONDS = 22 * 60
@@ -70,6 +71,13 @@ const guessCover = (folderFiles: DriveFile[]): DriveFile | undefined => {
     folderFiles.find((f) => /cover|folder|front|portada|poster|artwork/i.test(f.name) && f.mimeType.startsWith('image/')) ??
     folderFiles.find((f) => f.mimeType.startsWith('image/'))
   )
+}
+
+/** metadata.json hermano del audio; Drive permite duplicados, gana el modificado mas recientemente. */
+const guessMetadataFile = (folderFiles: DriveFile[]): DriveFile | undefined => {
+  return folderFiles
+    .filter((f) => f.name.toLowerCase() === BOOK_METADATA_FILE_NAME && f.mimeType !== 'application/vnd.google-apps.folder')
+    .sort((a, b) => (b.modifiedTime ?? '').localeCompare(a.modifiedTime ?? ''))[0]
 }
 
 const extractIsbn = (...values: string[]): string | undefined => {
@@ -154,6 +162,7 @@ export const scanDriveLibrary = (files: DriveFile[]): ScanResult => {
     const inferred = inferAuthorTitleNarrator(folderName, rawTitle, firstTrackName)
     const isbn = extractIsbn(folderName, firstTrackName)
     const cover = guessCover(folderFiles)
+    const metadataFile = guessMetadataFile(folderFiles)
     const bookId = `drive-${folderId}`
     const now = new Date().toISOString()
 
@@ -184,6 +193,8 @@ export const scanDriveLibrary = (files: DriveFile[]): ScanResult => {
       isbn,
       coverUrl: cover?.thumbnailLink ?? (cover ? `https://drive.google.com/thumbnail?id=${cover.id}&sz=w1024` : undefined),
       coverFileId: cover?.id,
+      metadataFileId: metadataFile?.id,
+      metadataModifiedTime: metadataFile?.modifiedTime,
       totalDurationSeconds,
       trackCount: bookTracks.length,
       folderId,

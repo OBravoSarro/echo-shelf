@@ -15,6 +15,38 @@ describe('drive scanner', () => {
   })
 })
 
+describe('metadata.json', () => {
+  const audio = { id: 't1', name: '1.mp3', mimeType: 'audio/mpeg', parents: ['folder-a'] }
+
+  it('detecta el metadata.json de la carpeta del libro', () => {
+    const files = [
+      audio,
+      { id: 'meta', name: 'metadata.json', mimeType: 'application/json', parents: ['folder-a'], modifiedTime: '2026-02-01T10:00:00.000Z' },
+    ]
+    const [book] = scanDriveLibrary(files).books
+    expect(book.metadataFileId).toBe('meta')
+    expect(book.metadataModifiedTime).toBe('2026-02-01T10:00:00.000Z')
+  })
+
+  it('reconoce el nombre sin distinguir mayusculas y elige el mas reciente si hay duplicados', () => {
+    const files = [
+      audio,
+      { id: 'old', name: 'metadata.json', mimeType: 'application/json', parents: ['folder-a'], modifiedTime: '2026-01-01T00:00:00.000Z' },
+      { id: 'new', name: 'Metadata.JSON', mimeType: 'application/json', parents: ['folder-a'], modifiedTime: '2026-03-01T00:00:00.000Z' },
+    ]
+    expect(scanDriveLibrary(files).books[0].metadataFileId).toBe('new')
+  })
+
+  it('no confunde un metadata.json de otra carpeta ni otros json', () => {
+    const files = [
+      audio,
+      { id: 'other', name: 'metadata.json', mimeType: 'application/json', parents: ['folder-b'] },
+      { id: 'notes', name: 'notes.json', mimeType: 'application/json', parents: ['folder-a'] },
+    ]
+    expect(scanDriveLibrary(files).books[0].metadataFileId).toBeUndefined()
+  })
+})
+
 describe('mergeKnownDurations', () => {
   it('conserva las duraciones medidas y recalcula el total', () => {
     const files = [

@@ -2,6 +2,7 @@ import type { Audiobook } from '../../domain/audiobook'
 import { driveApi } from '../../infrastructure/google-drive/drive-api'
 import { fileStorage } from '../../infrastructure/persistence/file-storage'
 import { useAuthStore } from '../auth/auth-store'
+import { extractDriveFileIdFromUrl, isDriveHostedCoverUrl } from './cover-url'
 
 /**
  * Fuente unica de portadas para la UI y para la pantalla de bloqueo / CarPlay /
@@ -16,28 +17,7 @@ const ARTWORK_MAX_PX = 512
 
 type CoverRef = Pick<Audiobook, 'id' | 'coverFileId' | 'coverUrl'>
 
-export const isDriveHostedCoverUrl = (value?: string): boolean => {
-  if (!value) return false
-  try {
-    const parsed = new URL(value)
-    return (
-      parsed.hostname.includes('drive.google.com') ||
-      parsed.hostname.includes('googleusercontent.com') ||
-      parsed.searchParams.has('id')
-    )
-  } catch {
-    return false
-  }
-}
-
-export const extractDriveFileIdFromUrl = (url?: string): string | undefined => {
-  if (!url) return undefined
-  try {
-    return new URL(url).searchParams.get('id') ?? undefined
-  } catch {
-    return undefined
-  }
-}
+export { extractDriveFileIdFromUrl, isDriveHostedCoverUrl }
 
 const blobRequests = new Map<string, Promise<Blob | null>>()
 const objectUrls = new Map<string, string>()

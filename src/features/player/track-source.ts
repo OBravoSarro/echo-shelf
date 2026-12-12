@@ -35,7 +35,7 @@ export const readLocalTrack = async (trackId: string): Promise<Blob | null> => {
   }
 }
 
-const getDriveToken = async (forceRefresh = false): Promise<string> => {
+export const getDriveToken = async (forceRefresh = false): Promise<string> => {
   const auth = useAuthStore.getState()
   const fresh = auth.accessToken && (!auth.expiresAt || auth.expiresAt > Date.now() + 30_000)
   if (!forceRefresh && fresh && auth.accessToken) return auth.accessToken

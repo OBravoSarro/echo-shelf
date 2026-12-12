@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion, useScroll, useTransform } from 'framer-motion'
-import { ChevronLeft, Download, Gauge, Layers, LoaderCircle, Pause, Pencil, Play, SkipBack, SkipForward } from 'lucide-react'
+import { ChevronLeft, CloudUpload, Download, Gauge, Layers, LoaderCircle, Pause, Pencil, Play, SkipBack, SkipForward } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
@@ -9,10 +9,12 @@ import { ProgressRing } from '../../components/ui/progress-ring'
 import { SegmentedControl } from '../../components/ui/segmented-control'
 import { Sheet } from '../../components/ui/sheet'
 import { Scrubber } from '../../components/ui/scrubber'
+import { useAuthStore } from '../auth/auth-store'
 import { useFinePointer } from '../../components/motion/use-fine-pointer'
 import { formatHoursRatio } from '../../lib/format'
 import { CollectionPicker } from '../collections/collection-picker'
 import { useCollectionStore } from '../collections/collection-store'
+import { isDrivePermissionError } from '../library/drive-metadata'
 import { useLibraryStore } from '../library/library-store'
 import { useResolvedCover } from '../library/use-resolved-cover'
 import { useDownloadStore } from '../downloads/download-store'
@@ -44,6 +46,8 @@ export const PlayerPage = () => {
   )
   const library = useLibraryStore()
   const updateBookMetadata = useLibraryStore((state) => state.updateBookMetadata)
+  const exportBookMetadata = useLibraryStore((state) => state.exportBookMetadata)
+  const reconnectDrive = useAuthStore((state) => state.reconnect)
   const readTrackIdsByBook = useLibraryStore((state) => state.readTrackIdsByBook)
   const enqueueBook = useDownloadStore((state) => state.enqueueBook)
   const activeBookId = usePlayerStore((state) => state.activeBookId)
@@ -85,12 +89,15 @@ export const PlayerPage = () => {
   const [suggestionsError, setSuggestionsError] = useState<string | undefined>()
   const [draftCollectionIds, setDraftCollectionIds] = useState<string[]>([])
   const [draftNewCollections, setDraftNewCollections] = useState<string[]>([])
+  const [exporting, setExporting] = useState(false)
+  const [exportStatus, setExportStatus] = useState<{ kind: 'ok' | 'error'; text: string; reconnect?: boolean } | undefined>()
 
   // Las colecciones se inicializan al abrir la hoja (no cuando cambia `book`, que se
   // actualiza al aplicar una sugerencia y perderia la seleccion en curso).
   const openEditor = () => {
     setDraftCollectionIds(bookCollections.map((item) => item.id))
     setDraftNewCollections([])
+    setExportStatus(undefined)
     setEditing(true)
   }
 
@@ -133,7 +140,7 @@ export const PlayerPage = () => {
     )
   }
 
-  const saveMetadata = async () => {
+  const saveMetadata = async (exportToDrive = false) => {
     const yearNumber = Number(draftPublishedYear)
     const genres = draftGenres
       .split(',')
@@ -150,7 +157,35 @@ export const PlayerPage = () => {
       isbn: draftIsbn || undefined,
     })
     await setBookMembership(book.id, draftCollectionIds, draftNewCollections)
-    setEditing(false)
+    if (!exportToDrive) {
+      setEditing(false)
+      return
+    }
+    // Lo editado ya esta guardado en el dispositivo; si Drive falla, no se pierde nada.
+    setExporting(true)
+    setExportStatus(undefined)
+    try {
+      await exportBookMetadata(book.id)
+      setExportStatus({ kind: 'ok', text: 'Guardado y exportado a metadata.json en la carpeta de Drive del libro.' })
+    } catch (error) {
+      if (isDrivePermissionError(error)) {
+        setExportStatus({
+          kind: 'error',
+          reconnect: true,
+          text: 'Cambios guardados, pero Drive no permitio escribir. Reconecta Drive para conceder permiso de escritura y comprueba que puedes editar la carpeta.',
+        })
+      } else {
+        const offline = typeof navigator !== 'undefined' && !navigator.onLine
+        setExportStatus({
+          kind: 'error',
+          text: offline
+            ? 'Cambios guardados, pero sin conexion no se pudo exportar a Drive.'
+            : `Cambios guardados, pero no se pudo exportar: ${error instanceof Error ? error.message : 'error desconocido'}`,
+        })
+      }
+    } finally {
+      setExporting(false)
+    }
   }
 
   return (
@@ -391,17 +426,43 @@ export const PlayerPage = () => {
         onClose={() => setEditing(false)}
         title="Editar metadatos"
         footer={
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setEditing(false)} className="btn-secondary">
-              Cancelar
-            </button>
-            <button type="button" onClick={() => void saveMetadata()} className="btn-primary">
-              Guardar cambios
-            </button>
+          <div className="space-y-2">
+            {exportStatus && (
+              <p role="status" className={`text-xs ${exportStatus.kind === 'ok' ? 'text-emerald-300' : 'text-rose-300'}`}>
+                {exportStatus.text}
+                {exportStatus.reconnect && (
+                  <>
+                    {' '}
+                    <button type="button" onClick={() => void reconnectDrive()} className="underline underline-offset-2">
+                      Reconectar Drive
+                    </button>
+                  </>
+                )}
+              </p>
+            )}
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" onClick={() => setEditing(false)} className="btn-secondary">
+                Cancelar
+              </button>
+              {book.folderId && (
+                <button type="button" disabled={exporting} onClick={() => void saveMetadata(true)} className="btn-secondary">
+                  {exporting ? <LoaderCircle className="size-3.5 animate-spin" /> : <CloudUpload className="size-3.5" />}
+                  Guardar y exportar a Drive
+                </button>
+              )}
+              <button type="button" disabled={exporting} onClick={() => void saveMetadata()} className="btn-primary">
+                Guardar cambios
+              </button>
+            </div>
           </div>
         }
       >
         <div className="space-y-3">
+          {book.metadataFileId && (
+            <p className="text-xs text-white/45">
+              Valores por defecto leidos del metadata.json de la carpeta de Drive. Lo que edites aqui tiene prioridad.
+            </p>
+          )}
           <input value={draftTitle} onChange={(event) => setDraftTitle(event.target.value)} className="field" placeholder="Titulo" />
           <input value={draftAuthor} onChange={(event) => setDraftAuthor(event.target.value)} className="field" placeholder="Autor" />
           <input value={draftNarrator} onChange={(event) => setDraftNarrator(event.target.value)} className="field" placeholder="Narrador" />

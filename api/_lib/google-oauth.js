@@ -1,7 +1,6 @@
-const DRIVE_SCOPES = [
-  'https://www.googleapis.com/auth/drive.readonly',
-  'https://www.googleapis.com/auth/drive.metadata.readonly',
-]
+// `drive` (lectura + escritura) es necesario para crear/actualizar metadata.json en
+// carpetas que la app no creo: `drive.file` solo ve los ficheros creados por la propia app.
+const DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive']
 
 const TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token'
 const AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth'

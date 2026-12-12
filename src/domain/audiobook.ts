@@ -24,6 +24,9 @@ export interface Audiobook {
   description?: string
   coverUrl?: string
   coverFileId?: string
+  /** metadata.json en la carpeta Drive del libro (y su fecha, para invalidar la copia local). */
+  metadataFileId?: string
+  metadataModifiedTime?: string
   publisher?: string
   publishedYear?: number
   genres?: string[]

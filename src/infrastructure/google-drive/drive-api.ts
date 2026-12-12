@@ -31,6 +31,7 @@ const driveListSchema = z.object({
 const COMPACT_EVERY_BYTES = 4 * 1024 * 1024
 
 const DRIVE_BASE = 'https://www.googleapis.com/drive/v3'
+const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3'
 
 const parseDriveError = async (response: Response): Promise<string> => {
   try {
@@ -141,6 +142,69 @@ export const driveApi = {
       }
     }
     return all
+  },
+
+  /** Busca un hijo directo de una carpeta por nombre exacto (el mas reciente si hay varios). */
+  async findChildByName(accessToken: string, parentId: string, name: string): Promise<DriveFile | undefined> {
+    const escaped = name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+    const url = new URL(`${DRIVE_BASE}/files`)
+    url.searchParams.set('q', `'${parentId}' in parents and name = '${escaped}' and trashed = false`)
+    url.searchParams.set('fields', 'files(id,name,mimeType,parents,modifiedTime)')
+    url.searchParams.set('orderBy', 'modifiedTime desc')
+    url.searchParams.set('pageSize', '1')
+    url.searchParams.set('includeItemsFromAllDrives', 'true')
+    url.searchParams.set('supportsAllDrives', 'true')
+    const response = await withAuth(url, accessToken)
+    if (!response.ok) {
+      const detail = await parseDriveError(response)
+      throw new DriveHttpError(`Drive lookup failed: ${detail}`, response.status)
+    }
+    return driveListSchema.parse(await response.json()).files[0]
+  },
+
+  /**
+   * Escribe un fichero de texto en una carpeta: lo actualiza si se da `existingFileId`
+   * y lo crea en `parentId` si no. Requiere el scope `drive` (escritura).
+   */
+  async uploadText(
+    accessToken: string,
+    options: { parentId: string; name: string; content: string; mimeType: string; existingFileId?: string },
+  ): Promise<{ id: string; modifiedTime?: string }> {
+    const { parentId, name, content, mimeType, existingFileId } = options
+    let response: Response
+    if (existingFileId) {
+      const url = new URL(`${DRIVE_UPLOAD_BASE}/files/${existingFileId}`)
+      url.searchParams.set('uploadType', 'media')
+      url.searchParams.set('fields', 'id,modifiedTime')
+      url.searchParams.set('supportsAllDrives', 'true')
+      response = await fetch(url.toString(), {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': `${mimeType}; charset=UTF-8` },
+        body: content,
+      })
+    } else {
+      const boundary = `echo-shelf-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`
+      const metadata = JSON.stringify({ name, parents: [parentId], mimeType })
+      const body =
+        `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
+        `--${boundary}\r\nContent-Type: ${mimeType}; charset=UTF-8\r\n\r\n${content}\r\n` +
+        `--${boundary}--`
+      const url = new URL(`${DRIVE_UPLOAD_BASE}/files`)
+      url.searchParams.set('uploadType', 'multipart')
+      url.searchParams.set('fields', 'id,modifiedTime')
+      url.searchParams.set('supportsAllDrives', 'true')
+      response = await fetch(url.toString(), {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': `multipart/related; boundary=${boundary}` },
+        body,
+      })
+    }
+    if (!response.ok) {
+      const detail = await parseDriveError(response)
+      throw new DriveHttpError(`Drive upload failed: ${detail}`, response.status)
+    }
+    const json = z.object({ id: z.string(), modifiedTime: z.string().optional() }).parse(await response.json())
+    return json
   },
 
   /** Lee solo un trozo del archivo (cabeceras de audio, etc.). */

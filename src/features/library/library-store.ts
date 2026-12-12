@@ -13,6 +13,14 @@ import {
 } from '../../infrastructure/firebase/reading-sync'
 import { driveApi } from '../../infrastructure/google-drive/drive-api'
 import { fileStorage } from '../../infrastructure/persistence/file-storage'
+import { BOOK_METADATA_KEYS, type BookMetadataPatch } from '../metadata/book-metadata-file'
+import {
+  applyCachedDriveMetadata,
+  exportBookMetadataToDrive,
+  layerDriveMetadata,
+  loadDriveMetadataCache,
+  prefetchDriveMetadata,
+} from './drive-metadata'
 import { mergeKnownDurations, scanDriveLibrary } from './drive-scanner'
 import { probeMissingDurations } from './duration-probe'
 
@@ -68,10 +76,9 @@ interface LibraryState {
   startCloudSync: (userId: string) => Promise<void>
   stopCloudSync: () => void
   forceCloudSync: (userId?: string) => Promise<void>
-  updateBookMetadata: (
-    bookId: string,
-    patch: Partial<Pick<Audiobook, 'title' | 'author' | 'narrator' | 'description' | 'coverUrl' | 'coverFileId' | 'publisher' | 'publishedYear' | 'genres' | 'isbn'>>,
-  ) => Promise<void>
+  updateBookMetadata: (bookId: string, patch: BookMetadataPatch) => Promise<void>
+  /** Escribe (crea o actualiza) el metadata.json del libro en su carpeta de Drive. */
+  exportBookMetadata: (bookId: string) => Promise<void>
   reorderBooks: (orderedIds: string[]) => Promise<void>
 }
 
@@ -209,6 +216,38 @@ const prefetchDriveCovers = async (books: Audiobook[], accessToken: string): Pro
   }
 }
 
+/**
+ * Un metadata.json recien descargado: se coloca bajo la edicion local, que
+ * sigue mandando. Lee el libro fresco de la BD dentro de una transaccion para
+ * no pisar duraciones medidas mientras tanto.
+ */
+const applyFetchedDriveMetadata = async (bookId: string, patch: BookMetadataPatch): Promise<void> => {
+  const overrideSetting = await db.settings.get(`${METADATA_OVERRIDE_PREFIX}${bookId}`)
+  let override: Partial<Audiobook> = {}
+  if (overrideSetting) {
+    try {
+      override = JSON.parse(overrideSetting.value) as Partial<Audiobook>
+    } catch {
+      override = {}
+    }
+  }
+  const layered = await db.transaction('rw', db.books, async () => {
+    const current = await db.books.get(bookId)
+    if (!current) return undefined
+    const next = applyMetadataOverride(layerDriveMetadata(current, patch), override)
+    await db.books.put(next)
+    return next
+  })
+  if (!layered) return
+  const slice: Partial<Audiobook> = { updatedAt: layered.updatedAt }
+  for (const key of BOOK_METADATA_KEYS) {
+    ;(slice as Record<string, unknown>)[key] = layered[key]
+  }
+  useLibraryStore.setState((state) => ({
+    books: state.books.map((book) => (book.id === bookId ? { ...book, ...slice } : book)),
+  }))
+}
+
 const formatDriveSyncError = (error: unknown): string => {
   const message = error instanceof Error ? error.message : 'Drive sync failed'
   if (message.includes('401') || message.includes('403')) {
@@ -295,7 +334,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       // (medidas al reproducir/descargar) en vez de volver a la estimacion.
       const known = new Map((await db.tracks.toArray()).map((track) => [track.id, track.durationSeconds]))
       const merged = mergeKnownDurations(scanned, known)
-      const books = await applyStoredOverrides(merged.books)
+      // Capas: inferido de la carpeta < metadata.json de Drive < edicion local.
+      const driveMetadataCache = await loadDriveMetadataCache()
+      const books = await applyStoredOverrides(applyCachedDriveMetadata(merged.books, driveMetadataCache))
       const tracks = merged.tracks
       await db.transaction('rw', [db.books, db.tracks, db.settings], async () => {
         await db.books.clear()
@@ -316,6 +357,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         loading: false,
       })
       void prefetchDriveCovers(books, accessToken)
+      void prefetchDriveMetadata(books, accessToken, driveMetadataCache, applyFetchedDriveMetadata)
       void probeMissingDurations(tracks, accessToken, (bookId, trackId, seconds) => get().upsertTrackDuration(bookId, trackId, seconds))
     } catch (error) {
       set({
@@ -575,13 +617,16 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   async updateBookMetadata(bookId, patch) {
     const current = await db.books.get(bookId)
     if (!current) return
-    const safePatch: Partial<Audiobook> = {
-      ...patch,
-      title: patch.title !== undefined ? patch.title.trim() || current.title : undefined,
-      author: patch.author !== undefined ? patch.author.trim() || 'Autor sin clasificar' : undefined,
-      narrator: patch.narrator !== undefined ? patch.narrator.trim() || 'Narrador desconocido' : undefined,
-      isbn: patch.isbn !== undefined ? patch.isbn.trim() || undefined : undefined,
-    }
+    // Solo se tocan las claves que vienen en el parche: un parche parcial no debe
+    // borrar (con `undefined`) los campos que no menciona.
+    const safePatch: Partial<Audiobook> = { ...patch }
+    if (patch.title !== undefined) safePatch.title = patch.title.trim() || current.title
+    else delete safePatch.title
+    if (patch.author !== undefined) safePatch.author = patch.author.trim() || 'Autor sin clasificar'
+    else delete safePatch.author
+    if (patch.narrator !== undefined) safePatch.narrator = patch.narrator.trim() || 'Narrador desconocido'
+    else delete safePatch.narrator
+    if (patch.isbn !== undefined) safePatch.isbn = patch.isbn.trim() || undefined
     const next = applyMetadataOverride(current, safePatch)
     await db.books.put(next)
     await db.settings.put({
@@ -600,6 +645,15 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
     set((state) => ({
       books: state.books.map((book) => (book.id === bookId ? next : book)),
+    }))
+  },
+  async exportBookMetadata(bookId) {
+    const current = await db.books.get(bookId)
+    if (!current) throw new Error('Libro no encontrado.')
+    const saved = await exportBookMetadataToDrive(current)
+    await db.books.update(bookId, { metadataFileId: saved.metadataFileId, metadataModifiedTime: saved.metadataModifiedTime })
+    set((state) => ({
+      books: state.books.map((book) => (book.id === bookId ? { ...book, ...saved } : book)),
     }))
   },
   async reorderBooks(orderedIds) {
