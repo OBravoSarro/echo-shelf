@@ -23,5 +23,7 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src"]
+  "include": ["src"],
+  // Importa de tools/, que .vercelignore no sube: lo ejecuta vitest en local pero no es parte del bundle.
+  "exclude": ["src/**/*.contract.test.ts"]
 }
