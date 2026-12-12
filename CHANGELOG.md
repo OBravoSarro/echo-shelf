@@ -12,6 +12,11 @@ Politica actual de versiones (pre-1.0):
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-12
+
+### Fixed
+- El despliegue en Vercel de 0.6.0 fallaba en `tsc -b`: el test de contrato de `metadata.json` importa de `tools/`, que no se sube a Vercel. Se excluye del typecheck de la app (vitest lo sigue ejecutando en local).
+
 ## [0.6.0] - 2026-12-12
 
 ### Added
