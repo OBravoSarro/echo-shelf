@@ -19,6 +19,7 @@ import { useLibraryStore } from '../library/library-store'
 import { useResolvedCover } from '../library/use-resolved-cover'
 import { useDownloadStore } from '../downloads/download-store'
 import { type EnrichedMetadataCandidate, searchBookMetadata } from '../metadata/book-enrichment'
+import { type SuggestionFieldKey, buildSuggestionRows } from '../metadata/suggestion-merge'
 import { ChapterList } from './chapter-list'
 import { usePlayerStore } from './player-store'
 import { PlaybackStatus } from './playback-status'
@@ -89,6 +90,10 @@ export const PlayerPage = () => {
   const [suggestionsError, setSuggestionsError] = useState<string | undefined>()
   const [draftCollectionIds, setDraftCollectionIds] = useState<string[]>([])
   const [draftNewCollections, setDraftNewCollections] = useState<string[]>([])
+  // Sugerencia que se esta revisando, que campos se van a aplicar y la portada elegida (se guarda con el resto).
+  const [reviewing, setReviewing] = useState<EnrichedMetadataCandidate | undefined>()
+  const [reviewSelected, setReviewSelected] = useState<SuggestionFieldKey[]>([])
+  const [draftCoverUrl, setDraftCoverUrl] = useState<string | undefined>()
   const [exporting, setExporting] = useState(false)
   const [exportStatus, setExportStatus] = useState<{ kind: 'ok' | 'error'; text: string; reconnect?: boolean } | undefined>()
 
@@ -98,6 +103,8 @@ export const PlayerPage = () => {
     setDraftCollectionIds(bookCollections.map((item) => item.id))
     setDraftNewCollections([])
     setExportStatus(undefined)
+    setReviewing(undefined)
+    setDraftCoverUrl(undefined)
     setEditing(true)
   }
 
@@ -113,6 +120,8 @@ export const PlayerPage = () => {
     setDraftIsbn(book.isbn ?? '')
     setSuggestions([])
     setSuggestionsError(undefined)
+    setReviewing(undefined)
+    setDraftCoverUrl(undefined)
   }, [book])
 
   useEffect(() => {
@@ -155,6 +164,8 @@ export const PlayerPage = () => {
       publishedYear: Number.isFinite(yearNumber) && yearNumber > 0 ? yearNumber : undefined,
       genres: genres.length > 0 ? genres : undefined,
       isbn: draftIsbn || undefined,
+      // Solo si se eligio una portada nueva: si no, no se toca la que hay.
+      ...(draftCoverUrl ? { coverUrl: draftCoverUrl, coverFileId: undefined } : {}),
     })
     await setBookMembership(book.id, draftCollectionIds, draftNewCollections)
     if (!exportToDrive) {
@@ -186,6 +197,70 @@ export const PlayerPage = () => {
     } finally {
       setExporting(false)
     }
+  }
+
+  // Lo que el formulario muestra ahora: la sugerencia se compara contra esto, no contra lo guardado.
+  const currentValues = {
+    title: draftTitle,
+    author: draftAuthor,
+    narrator: draftNarrator,
+    description: draftDescription,
+    publisher: draftPublisher,
+    publishedYear: draftPublishedYear,
+    genres: draftGenres,
+    isbn: draftIsbn,
+    hasCover: Boolean(cover) || Boolean(draftCoverUrl),
+    coverUrl: draftCoverUrl ?? book.coverUrl,
+  }
+  const reviewRows = reviewing ? buildSuggestionRows(currentValues, reviewing) : []
+
+  const startReview = (candidate: EnrichedMetadataCandidate) => {
+    setReviewing(candidate)
+    setReviewSelected(
+      buildSuggestionRows(currentValues, candidate)
+        .filter((row) => row.defaultSelected)
+        .map((row) => row.key),
+    )
+  }
+
+  const toggleReviewField = (key: SuggestionFieldKey) =>
+    setReviewSelected((selected) => (selected.includes(key) ? selected.filter((item) => item !== key) : [...selected, key]))
+
+  // Vuelca al formulario solo lo marcado. Nada se guarda hasta pulsar "Guardar cambios".
+  const applyReview = () => {
+    for (const row of reviewRows) {
+      if (!reviewSelected.includes(row.key)) continue
+      switch (row.key) {
+        case 'title':
+          setDraftTitle(row.suggested)
+          break
+        case 'author':
+          setDraftAuthor(row.suggested)
+          break
+        case 'narrator':
+          setDraftNarrator(row.suggested)
+          break
+        case 'description':
+          setDraftDescription(row.suggested)
+          break
+        case 'publisher':
+          setDraftPublisher(row.suggested)
+          break
+        case 'publishedYear':
+          setDraftPublishedYear(row.suggested)
+          break
+        case 'genres':
+          setDraftGenres(row.suggested)
+          break
+        case 'isbn':
+          setDraftIsbn(row.suggested)
+          break
+        case 'cover':
+          setDraftCoverUrl(row.suggested)
+          break
+      }
+    }
+    setReviewing(undefined)
   }
 
   return (
@@ -518,6 +593,9 @@ export const PlayerPage = () => {
             {suggestionsLoading && <p className="text-xs text-white/55">Buscando en Open Library y Google Books...</p>}
             {suggestionsError && <p className="text-xs text-rose-300">{suggestionsError}</p>}
             {!suggestionsLoading && suggestions.length === 0 && <p className="text-xs text-white/40">Sin sugerencias cargadas todavia.</p>}
+            {!suggestionsLoading && suggestions.length > 0 && !reviewing && (
+              <p className="mb-2 text-xs text-white/40">Elige una sugerencia para revisar que campos aplicar. No se cambia nada sin tu permiso.</p>
+            )}
             <div className="max-h-48 space-y-2 overflow-y-auto">
               {suggestions.map((candidate, index) => (
                 <motion.button
@@ -526,35 +604,67 @@ export const PlayerPage = () => {
                   initial={reduceMotion ? false : { opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: index * 0.04, duration: 0.4, ease: EASE_OUT }}
-                  onClick={() => {
-                    setDraftTitle(candidate.title)
-                    setDraftAuthor(candidate.author)
-                    setDraftDescription(candidate.description ?? draftDescription)
-                    setDraftPublisher(candidate.publisher ?? draftPublisher)
-                    setDraftPublishedYear(candidate.publishedYear ? String(candidate.publishedYear) : draftPublishedYear)
-                    setDraftIsbn(candidate.isbn ?? draftIsbn)
-                    if (candidate.genres?.length) {
-                      setDraftGenres(candidate.genres.join(', '))
-                    }
-                    void updateBookMetadata(book.id, {
-                      title: candidate.title,
-                      author: candidate.author,
-                      description: candidate.description,
-                      publisher: candidate.publisher,
-                      publishedYear: candidate.publishedYear,
-                      genres: candidate.genres,
-                      isbn: candidate.isbn,
-                      coverUrl: candidate.coverUrl,
-                      coverFileId: undefined,
-                    })
-                  }}
+                  onClick={() => startReview(candidate)}
                   className="w-full rounded-xl border border-white/[0.06] bg-white/[0.04] px-3 py-2.5 text-left transition hover:bg-white/[0.08]"
                 >
                   <p className="truncate text-sm font-medium">{candidate.title}</p>
-                  <p className="truncate text-xs text-white/45">{candidate.author} · {candidate.source}</p>
+                  <p className="truncate text-xs text-white/45">
+                    {[candidate.author, candidate.narrator ? `narra ${candidate.narrator}` : undefined, candidate.source].filter(Boolean).join(' · ')}
+                  </p>
                 </motion.button>
               ))}
             </div>
+            {reviewing && (
+              <div className="mt-3 rounded-xl border border-white/[0.1] bg-white/[0.04] p-3" role="group" aria-label="Revisar sugerencia">
+                <p className="mb-2 text-xs font-semibold text-white/80">
+                  Revisar sugerencia de {reviewing.source}: <span className="font-normal text-white/60">{reviewing.title}</span>
+                </p>
+                {reviewRows.length === 0 ? (
+                  <p className="text-xs text-white/45">Esta sugerencia no aporta nada distinto de lo que ya tienes.</p>
+                ) : (
+                  <ul className="space-y-2">
+                    {reviewRows.map((row) => (
+                      <li key={row.key}>
+                        <label className="flex cursor-pointer items-start gap-2.5">
+                          <input
+                            type="checkbox"
+                            className="mt-0.5 size-4 shrink-0 accent-white"
+                            checked={reviewSelected.includes(row.key)}
+                            onChange={() => toggleReviewField(row.key)}
+                          />
+                          <span className="min-w-0 flex-1 text-xs">
+                            <span className="block text-white/55">
+                              {row.label}
+                              {row.current ? '' : ' (vacio)'}
+                            </span>
+                            {row.current && row.key !== 'cover' && <span className="block truncate text-white/35 line-through">{row.current}</span>}
+                            {row.key === 'cover' ? (
+                              <img src={row.suggested} alt="Portada sugerida" className="mt-1 size-16 rounded-lg object-cover" loading="lazy" />
+                            ) : (
+                              <span className="line-clamp-3 block break-words text-white/85">{row.suggested}</span>
+                            )}
+                            {row.key === 'cover' && row.current && <span className="block text-white/35">Reemplazaria la portada actual</span>}
+                          </span>
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div className="mt-3 flex items-center justify-between gap-2">
+                  <p className="text-[11px] text-white/35">Se aplica al formulario; se guarda con "Guardar cambios".</p>
+                  <div className="flex shrink-0 gap-2">
+                    <button type="button" onClick={() => setReviewing(undefined)} className="btn-secondary px-3 py-1.5 text-xs">
+                      Descartar
+                    </button>
+                    {reviewRows.length > 0 && (
+                      <button type="button" onClick={applyReview} disabled={reviewSelected.length === 0} className="btn-primary px-3 py-1.5 text-xs">
+                        Aplicar marcados
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </Sheet>

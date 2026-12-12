@@ -12,6 +12,15 @@ Politica actual de versiones (pre-1.0):
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-12
+
+### Added
+- Audible como fuente de "Sugerencias online": titulo, autor, narrador, editorial, ano, generos, sinopsis y portada grande. Consulta audible.es y audible.com y prioriza las ediciones en castellano. Va por un proxy propio (`/api/metadata/audible`) porque Audible no permite CORS; exige sesion iniciada. Usa el catalogo publico no documentado de Audible, sin garantias de estabilidad.
+- La sugerencia trae tambien el narrador y se muestra en la lista.
+
+### Changed
+- Las sugerencias ya no se aplican ni se guardan al pulsarlas. Se abre una revision campo a campo (actual frente a sugerido): solo vienen marcados los campos vacios, y el titulo, el autor, la portada y todo lo que ya tengas queda sin marcar hasta que lo marques. Lo aplicado va al formulario y se guarda con "Guardar cambios"; "Cancelar" no deja nada guardado.
+
 ## [0.6.2] - 2026-12-12
 
 ### Added

@@ -2,7 +2,8 @@ import { create } from 'zustand'
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth'
 import { db } from '../../infrastructure/persistence/db'
 import { firebaseAuth, googleAuthProvider } from '../../infrastructure/firebase/client'
-import { env, hasFirebaseAuthConfig } from '../../lib/env'
+import { buildApiUrl } from '../../lib/api-url'
+import { hasFirebaseAuthConfig } from '../../lib/env'
 
 type DriveRefreshResponse = {
   accessToken: string
@@ -96,13 +97,6 @@ const shouldRetryRefresh = (error: unknown): boolean => {
   if (!(error instanceof Error)) return false
   const message = error.message.toLowerCase()
   return message.includes('network') || message.includes('timeout') || message.includes('fetch') || message.includes('temporar')
-}
-
-const buildApiUrl = (path: string): string => {
-  const base = env.authApiBaseUrl?.trim()
-  if (!base) return path
-  if (base.endsWith('/')) return `${base.slice(0, -1)}${path}`
-  return `${base}${path}`
 }
 
 const parseError = async (response: Response): Promise<{ code?: string; message?: string }> => {
