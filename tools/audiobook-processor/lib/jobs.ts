@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { cpus } from 'node:os'
-import { mkdir, rename, rm, stat } from 'node:fs/promises'
+import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { buildChapterArgs, buildCoverArgs } from './ffmpeg-args.ts'
 import { probeFile, runFfmpeg } from './ffmpeg.ts'
+import { METADATA_FILE_NAME, buildMetadataFile } from './metadata-file.ts'
 import { chapterFileName, coverExtension, outputExtension, sanitizeSegment } from './naming.ts'
 import type { JobState, ProcessRequest } from './types.ts'
 
@@ -126,6 +127,10 @@ export class JobManager {
           log(`No se pudo extraer la portada: ${(e as Error).message.split('\n')[0]}`)
         }
       }
+
+      // Los metadatos (ya revisados en la UI) viajan con el libro: EchoShelf los lee al sincronizar Drive.
+      await writeFile(join(tempDir, METADATA_FILE_NAME), buildMetadataFile(request.meta), 'utf8')
+      log(`${METADATA_FILE_NAME} generado`)
 
       let cursor = 0
       const worker = async () => {

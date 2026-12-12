@@ -16,6 +16,7 @@ Politica actual de versiones (pre-1.0):
 - Exportar los metadatos del libro a un `metadata.json` en su carpeta de Drive ("Guardar y exportar a Drive" en el editor). Crea el fichero o actualiza el existente.
 - Si la carpeta del libro ya tiene un `metadata.json`, sus datos (titulo, autor, narrador, descripcion, editorial, ano, generos, ISBN y portada externa) se usan como valores por defecto del libro y del formulario, igual que la portada. Prioridad: inferido de la carpeta < `metadata.json` < edicion local. Se lee en segundo plano y se guarda una copia local que se renueva solo si el fichero cambia en Drive.
 
+- `audiobook-processor` genera un `metadata.json` (titulo, autor, narrador, ano y genero, ya revisados en su interfaz) junto a los capitulos y la portada. Al subir la carpeta a Drive, EchoShelf lo lee en la primera sincronizacion. Se descartan etiquetas de genero genericas como "Audiobook". Un test de contrato comprueba que la app lee exactamente lo que genera la herramienta.
 
 ### Changed
 - El permiso de Google Drive pasa de solo lectura a lectura y escritura (`drive`) para poder guardar el `metadata.json`. Quien ya tenia Drive vinculado debe reconectar una vez; la app lo indica al exportar si falta el permiso.

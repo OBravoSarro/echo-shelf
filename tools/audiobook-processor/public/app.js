@@ -388,7 +388,7 @@ const renderSummary = () => {
       ? 'sin mejora de voz (copia MP3 directa)'
       : `sin mejora de voz (recodificado a MP3 ${selectedBitrate} kbps)`
   $('summary-text').textContent = chapters.length
-    ? `${chapters.length} ficheros (${formatDuration(seconds)}) ${mode} · ≈ ${formatBytes(size)}${state.probe.cover ? ' + portada' : ''}. Se guardará en output/${$('folder-name').value}/`
+    ? `${chapters.length} ficheros (${formatDuration(seconds)}) ${mode} · ≈ ${formatBytes(size)}${state.probe.cover ? ' + portada' : ''} + metadata.json. Se guardará en output/${$('folder-name').value}/`
     : 'Selecciona al menos un capítulo.'
   $('process').disabled = chapters.length === 0 || state.job?.status === 'running'
 }
