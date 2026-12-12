@@ -160,13 +160,24 @@ export const SettingsPage = () => {
                     {showReconnect ? 'Reconectar Google' : 'Conectar con Google'}
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => auth.signOut()}
-                    className="btn-pill border border-rose-300/25 bg-rose-400/10 text-rose-200 hover:bg-rose-400/20"
-                  >
-                    <Unplug className="size-4" /> Desconectar cuenta
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void auth.reconnect()
+                      }}
+                      className="btn-secondary"
+                    >
+                      <RefreshCw className="size-4" /> Renovar permisos de Drive
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => auth.signOut()}
+                      className="btn-pill border border-rose-300/25 bg-rose-400/10 text-rose-200 hover:bg-rose-400/20"
+                    >
+                      <Unplug className="size-4" /> Desconectar cuenta
+                    </button>
+                  </>
                 )}
                 {auth.error && <span className="text-sm text-rose-300">{auth.error}</span>}
               </div>

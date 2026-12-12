@@ -29,6 +29,25 @@ class AuthFlowError extends Error {
   }
 }
 
+/**
+ * Al volver del consentimiento de Google (`/settings?oauth=connected`) el token
+ * cacheado en IndexedDB es el anterior, con los permisos antiguos. Se lee una
+ * sola vez al cargar el modulo (bootstrap puede ejecutarse dos veces) y se limpia
+ * la URL para que no quede el parametro.
+ */
+const consumeOauthReturnStatus = (): string | undefined => {
+  if (typeof window === 'undefined') return undefined
+  const url = new URL(window.location.href)
+  const status = url.searchParams.get('oauth') ?? undefined
+  if (!status) return undefined
+  url.searchParams.delete('oauth')
+  url.searchParams.delete('message')
+  window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+  return status
+}
+
+let skipCachedToken = consumeOauthReturnStatus() === 'connected'
+
 let refreshTimeout: ReturnType<typeof setTimeout> | undefined
 let refreshRetryTimeout: ReturnType<typeof setTimeout> | undefined
 let refreshRetryAttempt = 0
@@ -247,7 +266,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const photoUrl = user.photoURL ?? cached?.photoUrl ?? undefined
     const userId = user.uid
 
-    if (cached?.accessToken && cached.expiresAt && cached.expiresAt > Date.now() + 60_000) {
+    if (!skipCachedToken && cached?.accessToken && cached.expiresAt && cached.expiresAt > Date.now() + 60_000) {
       set({
         status: 'connected',
         connected: true,
@@ -268,6 +287,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     try {
       const idToken = await user.getIdToken()
       const token = await requestDriveRefresh(idToken)
+      skipCachedToken = false
       const expiresAt = resolveExpiresAt(token.expiresIn)
       await db.auth.put({
         id: 'google',

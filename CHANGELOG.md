@@ -12,6 +12,15 @@ Politica actual de versiones (pre-1.0):
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-12
+
+### Added
+- Boton "Renovar permisos de Drive" en Ajustes (con la cuenta conectada). Lanza el consentimiento de Google para conceder el permiso de escritura que necesita la exportacion de `metadata.json`.
+
+### Fixed
+- Tras volver del consentimiento de Google la app seguia usando el token cacheado con los permisos antiguos (solo lectura) hasta que caducaba; ahora lo ignora y pide uno nuevo.
+- "Desconectar" y volver a conectar nunca pedia permisos nuevos porque reutiliza el refresh token ya guardado; ahora hay un camino explicito para renovarlos.
+
 ## [0.6.1] - 2026-12-12
 
 ### Fixed
