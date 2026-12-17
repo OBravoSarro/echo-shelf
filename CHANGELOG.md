@@ -12,6 +12,14 @@ Politica actual de versiones (pre-1.0):
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-17
+
+### Changed
+- Crear, renombrar y eliminar perfiles exige tener la sesion de Google iniciada (los perfiles viven en la cuenta y se sincronizan). Sin sesion esos controles se deshabilitan con un aviso; cambiar entre perfiles existentes sigue funcionando.
+
+### Fixed
+- La lista de perfiles se sube a la nube siempre que difiera de la guardada alli, no solo cuando cambia al unirla.
+
 ## [0.8.1] - 2026-12-17
 
 ### Fixed

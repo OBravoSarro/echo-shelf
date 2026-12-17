@@ -517,7 +517,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
           await saveProfiles(merged)
           set({ profiles: merged })
         }
-        if (changed || !remote) await pushCloudProfiles(userId, merged)
+        // Sube la lista siempre que difiera de la de la nube (p. ej. perfiles creados antes de conectar).
+        if (!remote || JSON.stringify(merged) !== JSON.stringify(mergeProfiles(remote, []))) await pushCloudProfiles(userId, merged)
         const active = get().activeProfileId
         if (!visibleProfiles(merged).some((item) => item.id === active)) await get().switchProfile(DEFAULT_PROFILE_ID)
       })
@@ -744,6 +745,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   async createProfile(name) {
     const trimmed = name.trim()
     if (!trimmed) return undefined
+    // Los perfiles viven en la cuenta: sin sesion no se pueden crear (no se sincronizarian).
+    if (canUseReadingSync() && !cloudSyncUserId) return undefined
     const profile: Profile = { id: createProfileId(), name: trimmed, createdAt: new Date().toISOString() }
     const next = [...get().profiles, profile]
     await saveProfiles(next)
@@ -754,6 +757,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   async renameProfile(profileId, name) {
     const trimmed = name.trim()
     if (!trimmed) return
+    if (canUseReadingSync() && !cloudSyncUserId) return
     const next = get().profiles.map((item) => (item.id === profileId ? { ...item, name: trimmed } : item))
     await saveProfiles(next)
     set({ profiles: next })
@@ -762,6 +766,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   async deleteProfile(profileId) {
     // El principal (con los datos de siempre) no se puede borrar.
     if (isDefaultProfile(profileId)) return
+    if (canUseReadingSync() && !cloudSyncUserId) return
     if (get().activeProfileId === profileId) await get().switchProfile(DEFAULT_PROFILE_ID)
     const next = get().profiles.map((item) => (item.id === profileId ? { ...item, deleted: true } : item))
     await saveProfiles(next)

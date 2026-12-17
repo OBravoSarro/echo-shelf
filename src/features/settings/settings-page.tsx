@@ -438,6 +438,7 @@ const ProfilesSettings = () => {
   const renameProfile = useLibraryStore((state) => state.renameProfile)
   const deleteProfile = useLibraryStore((state) => state.deleteProfile)
   const switchProfile = useLibraryStore((state) => state.switchProfile)
+  const signedIn = useAuthStore((state) => state.connected)
   const [newName, setNewName] = useState('')
   const [editingId, setEditingId] = useState<string | undefined>()
   const [editingName, setEditingName] = useState('')
@@ -457,6 +458,11 @@ const ProfilesSettings = () => {
           Todos los perfiles comparten los mismos libros; cada uno guarda su propio progreso y capitulos leidos. Mientras no crees ninguno, todo funciona como siempre con el perfil Principal.
         </p>
       </div>
+      {!signedIn && (
+        <div className="grouped-row">
+          <p className="text-xs text-amber-100">Inicia sesion con Google para crear, renombrar o eliminar perfiles: viven en tu cuenta y se sincronizan entre dispositivos. Cambiar entre los existentes funciona igual.</p>
+        </div>
+      )}
       {list.map((profile) => {
         const active = profile.id === activeProfileId
         return (
@@ -488,7 +494,7 @@ const ProfilesSettings = () => {
                 {active && <span className="text-xs text-emerald-200/80">Activo</span>}
               </button>
             )}
-            {editingId !== profile.id && (
+            {editingId !== profile.id && signedIn && (
               <div className="flex gap-1.5">
                 <button
                   type="button"
@@ -527,8 +533,8 @@ const ProfilesSettings = () => {
           void add()
         }}
       >
-        <input value={newName} onChange={(event) => setNewName(event.target.value)} className="field min-w-0 flex-1" placeholder="Nombre del nuevo perfil" maxLength={30} />
-        <button type="submit" className="btn-accent" disabled={!newName.trim()}>
+        <input value={newName} onChange={(event) => setNewName(event.target.value)} className="field min-w-0 flex-1" placeholder="Nombre del nuevo perfil" maxLength={30} disabled={!signedIn} />
+        <button type="submit" className="btn-accent" disabled={!signedIn || !newName.trim()}>
           <Plus className="size-4" /> Anadir
         </button>
       </form>
