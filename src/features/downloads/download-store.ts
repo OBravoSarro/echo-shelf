@@ -5,6 +5,7 @@ import { fileStorage } from '../../infrastructure/persistence/file-storage'
 import { fetchRemoteTrack, isAbortError } from '../player/track-source'
 import { useAuthStore } from '../auth/auth-store'
 import { useLibraryStore } from '../library/library-store'
+import { selectStaleDownloads } from './download-cleanup'
 
 const isAppleMobile = (): boolean =>
   typeof navigator !== 'undefined' &&
@@ -18,6 +19,13 @@ interface DownloadStore {
   jobs: DownloadState[]
   downloadedTrackIds: string[]
   running: number
+  /** Borrar capitulos descargados y escuchados tras 3 dias sin reproducirlos. */
+  autoCleanup: boolean
+  setAutoCleanup: (enabled: boolean) => Promise<void>
+  /** Anota que se esta reproduciendo un capitulo descargado. */
+  touchTrackPlayed: (trackId: string) => void
+  /** Borra los capitulos descargados que llevan 3+ dias escuchados sin volver a sonar. Devuelve cuantos. */
+  cleanupPlayedDownloads: () => Promise<number>
   bootstrap: () => Promise<void>
   enqueueBook: (bookId: string) => Promise<void>
   enqueueTrack: (bookId: string, trackId: string) => Promise<void>
@@ -30,9 +38,14 @@ interface DownloadStore {
 }
 
 let listenersAttached = false
+let cleanupTimer: number | undefined
 const queueWorkers = new Map<string, AbortController>()
 const persisting = new Set<string>()
 const PROGRESS_STEP = 0.02
+const AUTO_CLEANUP_KEY = 'auto-delete-played-downloads'
+const CLEANUP_INTERVAL_MS = 60 * 60 * 1000
+const TOUCH_THROTTLE_MS = 60 * 1000
+const lastTouched = new Map<string, number>()
 
 const snapshot = async () => {
   const jobs = await db.downloads.orderBy('updatedAt').reverse().toArray()
@@ -76,7 +89,49 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
   jobs: [],
   downloadedTrackIds: [],
   running: 0,
+  autoCleanup: true,
+  async setAutoCleanup(enabled) {
+    await db.settings.put({ key: AUTO_CLEANUP_KEY, value: enabled ? 'on' : 'off', updatedAt: new Date().toISOString() })
+    set({ autoCleanup: enabled })
+    if (enabled) await get().cleanupPlayedDownloads()
+  },
+  touchTrackPlayed(trackId) {
+    const now = Date.now()
+    if (now - (lastTouched.get(trackId) ?? 0) < TOUCH_THROTTLE_MS) return
+    lastTouched.set(trackId, now)
+    void db.downloads.update(`download-${trackId}`, { lastPlayedAt: new Date(now).toISOString() })
+  },
+  async cleanupPlayedDownloads() {
+    if (!get().autoCleanup) return 0
+    // Se lee todo de la BD (no de los stores): puede ejecutarse antes de que la biblioteca cargue.
+    const [jobs, progress, profileProgress, readSettings] = await Promise.all([
+      db.downloads.where('status').equals('done').toArray(),
+      db.progress.toArray(),
+      db.profileProgress.toArray(),
+      db.settings.where('key').startsWith('track-read').toArray(),
+    ])
+    const readTrackIds = new Set<string>()
+    for (const setting of readSettings) {
+      try {
+        const parsed = JSON.parse(setting.value) as unknown
+        if (Array.isArray(parsed)) for (const id of parsed) if (typeof id === 'string') readTrackIds.add(id)
+      } catch {
+        continue
+      }
+    }
+    const resumeTrackIds = new Set([...progress, ...profileProgress].filter((item) => !item.completed).map((item) => item.trackId))
+    const stale = selectStaleDownloads({ jobs, now: Date.now(), readTrackIds, resumeTrackIds })
+    if (stale.length === 0) return 0
+    for (const job of stale) {
+      await fileStorage.remove(job.trackId)
+      await db.downloads.delete(job.id)
+    }
+    set(await snapshot())
+    return stale.length
+  },
   async bootstrap() {
+    const cleanupSetting = await db.settings.get(AUTO_CLEANUP_KEY)
+    set({ autoCleanup: cleanupSetting?.value !== 'off' })
     // Si la app se cerro (iOS la mata en segundo plano) con descargas a medias,
     // quedan en "running" para siempre: las devolvemos a la cola.
     const stale = await db.downloads.where('status').equals('running').toArray()
@@ -99,6 +154,13 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
       })
     }
     if (stale.length > 0 && useAuthStore.getState().accessToken) resume()
+    void get().cleanupPlayedDownloads()
+    if (typeof window !== 'undefined' && !cleanupTimer) {
+      cleanupTimer = window.setInterval(() => void get().cleanupPlayedDownloads(), CLEANUP_INTERVAL_MS)
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') void get().cleanupPlayedDownloads()
+      })
+    }
   },
   async enqueueBook(bookId) {
     const tracks = useLibraryStore.getState().tracksByBook[bookId] ?? []
@@ -291,6 +353,7 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
         progress: 1,
         bytesDownloaded: blob.size,
         totalBytes: blob.size,
+        lastPlayedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       })
       set(await snapshot())

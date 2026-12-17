@@ -2,8 +2,8 @@ import { create } from 'zustand'
 import type { AudioTrack } from '../../domain/audiobook'
 import { audioEngine } from '../../infrastructure/audio/audio-engine'
 import { resolvePlayableMime, withPlayableType } from '../../infrastructure/audio/audio-mime'
-import { db } from '../../infrastructure/persistence/db'
-import { useLibraryStore } from '../library/library-store'
+import { onBeforeProfileSwitch, useLibraryStore } from '../library/library-store'
+import { getProfileProgress } from '../profiles/profiles'
 import { coverKey, resolveArtwork } from '../library/cover-source'
 import { useDownloadStore } from '../downloads/download-store'
 import { logPlayback } from './playback-log'
@@ -140,6 +140,8 @@ const saveProgress = async (): Promise<void> => {
   if (loadedTrackId !== track.id) return
   lastProgressSaveAt = Date.now()
   const completed = isTrackFinished(player.position, player.duration)
+  // Reproducido ahora: reinicia la cuenta de 3 dias para el borrado automatico de descargas.
+  useDownloadStore.getState().touchTrackPlayed(track.id)
 
   if (completed || isTrackNearlyDone(player.position, player.duration)) {
     await markTrackAsRead(player.activeBookId, track.id)
@@ -523,6 +525,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       if (document.visibilityState === 'hidden') flush()
     })
     window.addEventListener('pagehide', flush)
+    // Al cambiar de perfil: se guarda la posicion en el perfil que se deja, se pausa
+    // y no se escribe progreso en el nuevo hasta que el usuario le de a play.
+    onBeforeProfileSwitch(async () => {
+      if (get().playing) audioEngine.pause()
+      await saveProgress()
+      autoMarkedRead.clear()
+      set({ canPersistProgress: false })
+    })
   },
   async loadBook(bookId, trackId, autoplay = false) {
     if (autoplay) audioEngine.unlock()
@@ -538,7 +548,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       return
     }
 
-    const progress = await db.progress.get(bookId)
+    const progress = await getProfileProgress(useLibraryStore.getState().activeProfileId, bookId)
     const index = resolveResumeIndex(tracks, progress, trackId)
     const resumeHere = progress && progress.trackId === tracks[index].id && !progress.completed
     const startAt = resumeHere ? progress.positionSeconds : 0

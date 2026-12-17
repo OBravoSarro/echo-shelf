@@ -24,8 +24,18 @@ export interface CloudBookMetadata {
   updatedAtMs?: number
 }
 
-const userBookStateCollection = (userId: string) => collection(firestoreDb!, 'users', userId, 'bookStates')
-const userBookStateDoc = (userId: string, bookId: string) => doc(firestoreDb!, 'users', userId, 'bookStates', bookId)
+const DEFAULT_PROFILE = 'default'
+// El perfil principal conserva la ruta de siempre (sin migrar nada en Firestore);
+// el resto cuelgan de users/{uid}/profiles/{profileId}/bookStates.
+const userBookStateCollection = (userId: string, profileId: string) =>
+  profileId === DEFAULT_PROFILE
+    ? collection(firestoreDb!, 'users', userId, 'bookStates')
+    : collection(firestoreDb!, 'users', userId, 'profiles', profileId, 'bookStates')
+const userBookStateDoc = (userId: string, profileId: string, bookId: string) =>
+  profileId === DEFAULT_PROFILE
+    ? doc(firestoreDb!, 'users', userId, 'bookStates', bookId)
+    : doc(firestoreDb!, 'users', userId, 'profiles', profileId, 'bookStates', bookId)
+const userProfilesDoc = (userId: string) => doc(firestoreDb!, 'users', userId, 'preferences', 'profiles')
 const userPreferencesDoc = (userId: string) => doc(firestoreDb!, 'users', userId, 'preferences', 'bookOrder')
 const userBookMetadataCollection = (userId: string) => collection(firestoreDb!, 'users', userId, 'bookMetadata')
 const userBookMetadataDoc = (userId: string, bookId: string) => doc(firestoreDb!, 'users', userId, 'bookMetadata', bookId)
@@ -36,6 +46,7 @@ export const canUseReadingSync = (): boolean => Boolean(firestoreDb)
 
 export const subscribeCloudBookStates = (
   userId: string,
+  profileId: string,
   onData: (states: CloudBookState[]) => void,
   onError: (error: FirestoreError) => void,
 ): Unsubscribe => {
@@ -43,7 +54,7 @@ export const subscribeCloudBookStates = (
     return () => {}
   }
   return onSnapshot(
-    userBookStateCollection(userId),
+    userBookStateCollection(userId, profileId),
     (snapshot) => {
       const states = snapshot.docs.map((entry) => {
         const data = entry.data() as Partial<CloudBookState>
@@ -86,11 +97,11 @@ export const subscribeCloudBookMetadata = (
   )
 }
 
-export const pushCloudProgress = async (userId: string, progress: ListeningProgress): Promise<void> => {
+export const pushCloudProgress = async (userId: string, profileId: string, progress: ListeningProgress): Promise<void> => {
   if (!firestoreDb) return
   const updatedAtMs = Date.parse(progress.updatedAt)
   await setDoc(
-    userBookStateDoc(userId, progress.bookId),
+    userBookStateDoc(userId, profileId, progress.bookId),
     {
       progress,
       progressUpdatedAtMs: Number.isFinite(updatedAtMs) ? updatedAtMs : Date.now(),
@@ -102,13 +113,14 @@ export const pushCloudProgress = async (userId: string, progress: ListeningProgr
 
 export const pushCloudReadTracks = async (
   userId: string,
+  profileId: string,
   bookId: string,
   trackIds: string[],
   readTrackIdsUpdatedAtMs: number,
 ): Promise<void> => {
   if (!firestoreDb) return
   await setDoc(
-    userBookStateDoc(userId, bookId),
+    userBookStateDoc(userId, profileId, bookId),
     {
       readTrackIds: Array.from(new Set(trackIds)),
       readTrackIdsUpdatedAtMs,
@@ -199,5 +211,43 @@ export const pushCloudCollection = async (userId: string, item: BookCollection):
     createdAt: item.createdAt,
     deleted: item.deleted === true,
     updatedAtMs: Number.isFinite(updatedAtMs) ? updatedAtMs : Date.now(),
+  })
+}
+
+// ─── Profiles ─────────────────────────────────────────────────────────────────
+
+export interface CloudProfile {
+  id: string
+  name: string
+  createdAt: string
+  deleted?: boolean
+}
+
+export const fetchCloudProfiles = async (userId: string): Promise<CloudProfile[] | null> => {
+  if (!firestoreDb) return null
+  const snap = await getDoc(userProfilesDoc(userId))
+  if (!snap.exists()) return null
+  const data = snap.data() as { items?: unknown }
+  if (!Array.isArray(data.items)) return null
+  return data.items.flatMap((item): CloudProfile[] => {
+    const entry = item as Partial<CloudProfile>
+    if (typeof entry.id !== 'string' || typeof entry.name !== 'string') return []
+    return [
+      {
+        id: entry.id,
+        name: entry.name,
+        createdAt: typeof entry.createdAt === 'string' ? entry.createdAt : new Date(0).toISOString(),
+        deleted: entry.deleted === true,
+      },
+    ]
+  })
+}
+
+export const pushCloudProfiles = async (userId: string, items: CloudProfile[]): Promise<void> => {
+  if (!firestoreDb) return
+  // Firestore no admite `undefined`: todos los campos van siempre definidos
+  await setDoc(userProfilesDoc(userId), {
+    items: items.map((item) => ({ id: item.id, name: item.name, createdAt: item.createdAt, deleted: item.deleted === true })),
+    updatedAtMs: Date.now(),
   })
 }

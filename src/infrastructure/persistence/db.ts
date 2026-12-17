@@ -21,6 +21,12 @@ export interface FileEntry {
   updatedAt: string
 }
 
+/** Progreso de los perfiles distintos del principal (el principal usa `progress`). */
+export interface ProfileProgressEntry extends ListeningProgress {
+  key: string
+  profileId: string
+}
+
 export interface SettingValue {
   key: string
   value: string
@@ -36,6 +42,7 @@ class EchoShelfDb extends Dexie {
   files!: EntityTable<FileEntry, 'id'>
   settings!: EntityTable<SettingValue, 'key'>
   collections!: EntityTable<BookCollection, 'id'>
+  profileProgress!: EntityTable<ProfileProgressEntry, 'key'>
 
   constructor() {
     super('echo-shelf-db')
@@ -57,6 +64,10 @@ class EchoShelfDb extends Dexie {
       files: '&id, updatedAt',
       settings: '&key, updatedAt',
       collections: '&id, updatedAt',
+    })
+    // Aditiva: los datos existentes no se tocan.
+    this.version(3).stores({
+      profileProgress: '&key, profileId, bookId',
     })
   }
 }

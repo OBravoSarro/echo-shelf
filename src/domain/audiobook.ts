@@ -57,6 +57,8 @@ export interface DownloadState {
   bytesDownloaded: number
   totalBytes?: number
   error?: string
+  /** Ultima vez que se reprodujo este capitulo (para el borrado automatico de lo ya escuchado). */
+  lastPlayedAt?: string
   updatedAt: string
 }
 

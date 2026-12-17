@@ -12,6 +12,19 @@ Politica actual de versiones (pre-1.0):
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-17
+
+### Added
+- Perfiles dentro de una misma cuenta (Ajustes > Perfiles): se crean, renombran, eliminan y se cambia de uno a otro. Comparten libros, metadatos, colecciones y descargas; cada perfil tiene su propio progreso y capitulos leidos, tambien sincronizados en la nube. La lista de perfiles se sincroniza entre dispositivos.
+- Borrado automatico de descargas: los capitulos descargados que ya reproduciste se eliminan del dispositivo si pasan 3 dias sin volver a escucharlos. Se conserva el capitulo donde te quedaste en cada libro. Se puede desactivar en Ajustes > Descargas.
+
+### Changed
+- Al cambiar de perfil se pausa la reproduccion y se guarda la posicion en el perfil que se deja.
+
+### Technical
+- Sin migracion: el perfil "Principal" sigue usando las mismas tablas, claves locales y rutas de Firestore de siempre, asi que los datos actuales quedan intactos. Los demas perfiles usan la tabla `profileProgress` (Dexie v3, aditiva), claves `track-read@<perfil>:` y `users/{uid}/profiles/{perfil}/bookStates`.
+- `DownloadState.lastPlayedAt` registra la ultima reproduccion de cada capitulo descargado.
+
 ## [0.7.2] - 2026-12-17
 
 ### Fixed

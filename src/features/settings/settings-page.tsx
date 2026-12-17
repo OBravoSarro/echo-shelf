@@ -1,4 +1,4 @@
-import { Activity, CheckCircle2, ChevronRight, Copy, Cloud, FolderSearch, LoaderCircle, RefreshCw, ShieldCheck, Sparkles, Unplug, XCircle } from 'lucide-react'
+import { Activity, CheckCircle2, ChevronRight, Copy, Cloud, FolderSearch, HardDriveDownload, LoaderCircle, Pencil, Plus, RefreshCw, ShieldCheck, Sparkles, Trash2, Unplug, Users, XCircle } from 'lucide-react'
 import { motion, useReducedMotion } from 'framer-motion'
 import { type ReactNode, useEffect, useState } from 'react'
 import { Reveal } from '../../components/motion/reveal'
@@ -10,7 +10,9 @@ import { driveApi } from '../../infrastructure/google-drive/drive-api'
 import { compareSemver, CURRENT_APP_VERSION, fetchLatestVersion } from '../../lib/app-version'
 import { env, hasFirebaseAuthConfig } from '../../lib/env'
 import { useAuthStore } from '../auth/auth-store'
+import { useDownloadStore } from '../downloads/download-store'
 import { useLibraryStore } from '../library/library-store'
+import { DEFAULT_PROFILE_ID, visibleProfiles } from '../profiles/profiles'
 import { clearPlaybackLog, formatPlaybackLog, readPlaybackLog } from '../player/playback-log'
 
 export const SettingsPage = () => {
@@ -249,11 +251,19 @@ export const SettingsPage = () => {
       </Reveal>
 
       <Reveal>
+        <ProfilesSettings />
+      </Reveal>
+
+      <Reveal>
+        <DownloadCleanupSettings />
+      </Reveal>
+
+      <Reveal>
         <SettingsGroup icon={<ShieldCheck className="size-4" />} iconClassName="from-emerald-400 to-teal-600" title="Privacidad">
           {[
             'Access token de Drive temporal en cliente y refresh token cifrado en cookie HttpOnly del backend.',
             'No se suben audiolibros a servidores propios.',
-            'Descargas locales se conservan hasta que las elimines manualmente.',
+            'Las descargas se conservan en el dispositivo; los capitulos ya escuchados se borran solos a los 3 dias sin reproducirlos (puedes desactivarlo).',
           ].map((item) => (
             <div key={item} className="grouped-row">
               <CheckCircle2 className="size-4 shrink-0 text-emerald-300/80" />
@@ -419,6 +429,142 @@ const SettingsGroup = ({
     <div className="grouped">{children}</div>
   </article>
 )
+
+/** Perfiles de escucha: mismos libros, cada uno con su progreso y capitulos leidos. */
+const ProfilesSettings = () => {
+  const profiles = useLibraryStore((state) => state.profiles)
+  const activeProfileId = useLibraryStore((state) => state.activeProfileId)
+  const createProfile = useLibraryStore((state) => state.createProfile)
+  const renameProfile = useLibraryStore((state) => state.renameProfile)
+  const deleteProfile = useLibraryStore((state) => state.deleteProfile)
+  const switchProfile = useLibraryStore((state) => state.switchProfile)
+  const [newName, setNewName] = useState('')
+  const [editingId, setEditingId] = useState<string | undefined>()
+  const [editingName, setEditingName] = useState('')
+  const list = visibleProfiles(profiles)
+
+  const add = async () => {
+    const id = await createProfile(newName)
+    if (!id) return
+    setNewName('')
+    await switchProfile(id)
+  }
+
+  return (
+    <SettingsGroup icon={<Users className="size-4" />} iconClassName="from-pink-400 to-rose-500" title="Perfiles">
+      <div className="grouped-row">
+        <p className="text-xs text-white/55">
+          Todos los perfiles comparten los mismos libros; cada uno guarda su propio progreso y capitulos leidos. Mientras no crees ninguno, todo funciona como siempre con el perfil Principal.
+        </p>
+      </div>
+      {list.map((profile) => {
+        const active = profile.id === activeProfileId
+        return (
+          <div key={profile.id} className="grouped-row flex-wrap justify-between gap-2">
+            {editingId === profile.id ? (
+              <form
+                className="flex min-w-0 flex-1 gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  void renameProfile(profile.id, editingName).then(() => setEditingId(undefined))
+                }}
+              >
+                <input value={editingName} onChange={(event) => setEditingName(event.target.value)} className="field min-w-0 flex-1" autoFocus maxLength={30} />
+                <button type="submit" className="btn-secondary px-3 py-1.5 text-xs">Guardar</button>
+              </form>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  void switchProfile(profile.id)
+                }}
+                className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                aria-pressed={active}
+              >
+                <span className={`grid size-5 shrink-0 place-items-center rounded-full border ${active ? 'border-emerald-300 bg-emerald-300/20 text-emerald-200' : 'border-white/25'}`}>
+                  {active && <CheckCircle2 className="size-3.5" />}
+                </span>
+                <span className="truncate text-[15px] text-white">{profile.name}</span>
+                {active && <span className="text-xs text-emerald-200/80">Activo</span>}
+              </button>
+            )}
+            {editingId !== profile.id && (
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  aria-label={`Renombrar ${profile.name}`}
+                  className="btn-secondary px-2.5 py-1.5"
+                  onClick={() => {
+                    setEditingId(profile.id)
+                    setEditingName(profile.name)
+                  }}
+                >
+                  <Pencil className="size-3.5" />
+                </button>
+                {profile.id !== DEFAULT_PROFILE_ID && (
+                  <button
+                    type="button"
+                    aria-label={`Eliminar ${profile.name}`}
+                    className="btn-pill border border-rose-300/25 bg-rose-400/10 px-2.5 py-1.5 text-rose-200 hover:bg-rose-400/20"
+                    onClick={() => {
+                      if (window.confirm(`Eliminar el perfil "${profile.name}" y su progreso en este dispositivo? Los libros no se tocan.`)) {
+                        void deleteProfile(profile.id)
+                      }
+                    }}
+                  >
+                    <Trash2 className="size-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )
+      })}
+      <form
+        className="grouped-row gap-2"
+        onSubmit={(event) => {
+          event.preventDefault()
+          void add()
+        }}
+      >
+        <input value={newName} onChange={(event) => setNewName(event.target.value)} className="field min-w-0 flex-1" placeholder="Nombre del nuevo perfil" maxLength={30} />
+        <button type="submit" className="btn-accent" disabled={!newName.trim()}>
+          <Plus className="size-4" /> Anadir
+        </button>
+      </form>
+    </SettingsGroup>
+  )
+}
+
+/** Borrado automatico de capitulos descargados que ya se escucharon. */
+const DownloadCleanupSettings = () => {
+  const autoCleanup = useDownloadStore((state) => state.autoCleanup)
+  const setAutoCleanup = useDownloadStore((state) => state.setAutoCleanup)
+  return (
+    <SettingsGroup icon={<HardDriveDownload className="size-4" />} iconClassName="from-cyan-400 to-sky-600" title="Descargas">
+      <div className="grouped-row justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-[15px] text-white">Borrar capitulos escuchados</p>
+          <p className="text-xs text-white/50">
+            Los capitulos descargados que ya reproduciste se eliminan del dispositivo si pasan 3 dias sin volver a escucharlos. El capitulo donde te quedaste en cada libro se conserva.
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={autoCleanup}
+          aria-label="Borrar capitulos escuchados"
+          onClick={() => {
+            void setAutoCleanup(!autoCleanup)
+          }}
+          className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${autoCleanup ? 'bg-emerald-400/80' : 'bg-white/20'}`}
+        >
+          <span className={`absolute top-0.5 size-6 rounded-full bg-white transition-all ${autoCleanup ? 'left-[22px]' : 'left-0.5'}`} />
+        </button>
+      </div>
+    </SettingsGroup>
+  )
+}
 
 /** Registro del reproductor para diagnosticar fallos que solo pasan en el movil. */
 const PlaybackDiagnostics = () => {

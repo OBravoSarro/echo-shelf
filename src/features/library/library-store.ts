@@ -4,6 +4,8 @@ import { db } from '../../infrastructure/persistence/db'
 import {
   canUseReadingSync,
   fetchBookOrder,
+  fetchCloudProfiles,
+  pushCloudProfiles,
   pushBookOrder,
   pushCloudBookMetadata,
   pushCloudProgress,
@@ -23,6 +25,23 @@ import {
 } from './drive-metadata'
 import { mergeKnownDurations, scanDriveLibrary } from './drive-scanner'
 import { probeMissingDurations } from './duration-probe'
+import {
+  createProfileId,
+  DEFAULT_PROFILE_ID,
+  deleteProfileData,
+  isDefaultProfile,
+  loadActiveProfileId,
+  loadProfileProgress,
+  loadProfiles,
+  mergeProfiles,
+  putProfileProgress,
+  readTrackKey,
+  readTrackPrefix,
+  saveActiveProfileId,
+  saveProfiles,
+  visibleProfiles,
+  type Profile,
+} from '../profiles/profiles'
 
 /**
  * El progreso se guarda en el dispositivo cada pocos segundos mientras suena;
@@ -32,12 +51,28 @@ import { probeMissingDurations } from './duration-probe'
 const CLOUD_PROGRESS_INTERVAL_MS = 30_000
 const cloudProgressPushes = new Map<string, { at: number; trackId: string; timer?: number; pending?: ListeningProgress }>()
 
-const scheduleCloudProgressPush = (userId: string, progress: ListeningProgress): void => {
+const clearCloudProgressPushes = (): void => {
+  for (const entry of cloudProgressPushes.values()) {
+    if (entry.timer) window.clearTimeout(entry.timer)
+  }
+  cloudProgressPushes.clear()
+}
+
+/**
+ * Hooks que se ejecutan justo antes de cambiar de perfil (p. ej. el reproductor
+ * guarda su posicion en el perfil que se abandona).
+ */
+const beforeProfileSwitchHooks: Array<() => Promise<void> | void> = []
+export const onBeforeProfileSwitch = (hook: () => Promise<void> | void): void => {
+  beforeProfileSwitchHooks.push(hook)
+}
+
+const scheduleCloudProgressPush = (userId: string, profileId: string, progress: ListeningProgress): void => {
   const entry = cloudProgressPushes.get(progress.bookId)
   const now = Date.now()
   const push = (item: ListeningProgress) => {
     cloudProgressPushes.set(item.bookId, { at: Date.now(), trackId: item.trackId })
-    void pushCloudProgress(userId, item)
+    void pushCloudProgress(userId, profileId, item)
   }
   if (!entry || entry.trackId !== progress.trackId || progress.completed || now - entry.at >= CLOUD_PROGRESS_INTERVAL_MS) {
     if (entry?.timer) window.clearTimeout(entry.timer)
@@ -61,6 +96,8 @@ interface LibraryState {
   progressByBook: Record<string, ListeningProgress>
   readTrackIdsByBook: Record<string, string[]>
   readTrackUpdatedAtByBook: Record<string, number>
+  profiles: Profile[]
+  activeProfileId: string
   cloudSyncStatus: 'idle' | 'syncing' | 'online' | 'offline' | 'error'
   cloudSyncMessage?: string
   cloudLastSyncedAt?: string
@@ -80,6 +117,10 @@ interface LibraryState {
   /** Escribe (crea o actualiza) el metadata.json del libro en su carpeta de Drive. */
   exportBookMetadata: (bookId: string) => Promise<void>
   reorderBooks: (orderedIds: string[]) => Promise<void>
+  createProfile: (name: string) => Promise<string | undefined>
+  renameProfile: (profileId: string, name: string) => Promise<void>
+  deleteProfile: (profileId: string) => Promise<void>
+  switchProfile: (profileId: string) => Promise<void>
 }
 
 const groupTracksByBook = (tracks: AudioTrack[]): Record<string, AudioTrack[]> => {
@@ -129,7 +170,6 @@ const saveStoredOrder = async (orderedIds: string[]): Promise<void> => {
 }
 
 const METADATA_OVERRIDE_PREFIX = 'book-metadata:'
-const TRACK_READ_PREFIX = 'track-read:'
 let cloudSyncUnsubscribe: (() => void) | undefined
 let cloudMetadataUnsubscribe: (() => void) | undefined
 let cloudSyncUserId: string | undefined
@@ -167,13 +207,16 @@ const applyStoredOverrides = async (books: Audiobook[]): Promise<Audiobook[]> =>
   })
 }
 
-const loadReadTrackMap = async (): Promise<{ idsByBook: Record<string, string[]>; updatedAtByBook: Record<string, number> }> => {
-  const readSettings = await db.settings.where('key').startsWith(TRACK_READ_PREFIX).toArray()
+const loadReadTrackMap = async (
+  profileId: string,
+): Promise<{ idsByBook: Record<string, string[]>; updatedAtByBook: Record<string, number> }> => {
+  const prefix = readTrackPrefix(profileId)
+  const readSettings = await db.settings.where('key').startsWith(prefix).toArray()
   if (readSettings.length === 0) return { idsByBook: {}, updatedAtByBook: {} }
   const idsByBook: Record<string, string[]> = {}
   const updatedAtByBook: Record<string, number> = {}
   for (const setting of readSettings) {
-    const bookId = setting.key.slice(TRACK_READ_PREFIX.length)
+    const bookId = setting.key.slice(prefix.length)
     if (!bookId) continue
     try {
       const parsed = JSON.parse(setting.value) as unknown
@@ -270,6 +313,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   progressByBook: {},
   readTrackIdsByBook: {},
   readTrackUpdatedAtByBook: {},
+  profiles: [{ id: DEFAULT_PROFILE_ID, name: 'Principal', createdAt: new Date(0).toISOString() }],
+  activeProfileId: DEFAULT_PROFILE_ID,
   cloudSyncStatus: 'idle',
   cloudSyncMessage: undefined,
   cloudLastSyncedAt: undefined,
@@ -288,8 +333,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const driveRootId = driveRootSetting?.value?.trim() ? driveRootSetting.value : undefined
     const books = await db.books.toArray()
     const tracks = await db.tracks.toArray()
-    const progress = await db.progress.toArray()
-    const readTrackMap = await loadReadTrackMap()
+    const profiles = await loadProfiles()
+    const activeProfileId = await loadActiveProfileId(profiles)
+    const progress = await loadProfileProgress(activeProfileId)
+    const readTrackMap = await loadReadTrackMap(activeProfileId)
     const storedOrder = await loadStoredOrder()
     const progressByBook = progress.reduce<Record<string, ListeningProgress>>((acc, item) => {
       acc[item.bookId] = item
@@ -299,6 +346,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       set({
         source,
         driveRootId,
+        profiles,
+        activeProfileId,
         books: [],
         tracksByBook: {},
         progressByBook,
@@ -312,6 +361,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set({
       source,
       driveRootId,
+      profiles,
+      activeProfileId,
       books: applyOrder(normalizedBooks, storedOrder),
       tracksByBook: groupTracksByBook(tracks),
       progressByBook,
@@ -367,7 +418,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
   },
   async upsertProgress(progress, source = 'local') {
-    await db.progress.put(progress)
+    const profileId = get().activeProfileId
+    await putProfileProgress(profileId, progress)
+    // Si se cambio de perfil mientras se guardaba, no contaminar el nuevo.
+    if (get().activeProfileId !== profileId) return
     set((state) => ({
       progressByBook: {
         ...state.progressByBook,
@@ -375,7 +429,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       },
     }))
     if (source === 'local' && cloudSyncUserId && canUseReadingSync()) {
-      scheduleCloudProgressPush(cloudSyncUserId, progress)
+      scheduleCloudProgressPush(cloudSyncUserId, profileId, progress)
     }
   },
   async upsertTrackDuration(bookId, trackId, durationSeconds) {
@@ -420,15 +474,17 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }))
   },
   async markTrackRead(bookId, trackId, read, source = 'local') {
+    const profileId = get().activeProfileId
     const current = get().readTrackIdsByBook[bookId] ?? []
     const nextIds = read ? Array.from(new Set([...current, trackId])) : current.filter((id) => id !== trackId)
     const updatedAt = new Date().toISOString()
     const updatedAtMs = Date.parse(updatedAt)
     await db.settings.put({
-      key: `${TRACK_READ_PREFIX}${bookId}`,
+      key: readTrackKey(profileId, bookId),
       value: JSON.stringify(nextIds),
       updatedAt,
     })
+    if (get().activeProfileId !== profileId) return
     set((state) => ({
       readTrackIdsByBook: {
         ...state.readTrackIdsByBook,
@@ -440,7 +496,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       },
     }))
     if (source === 'local' && cloudSyncUserId && canUseReadingSync()) {
-      void pushCloudReadTracks(cloudSyncUserId, bookId, nextIds, Number.isFinite(updatedAtMs) ? updatedAtMs : Date.now())
+      void pushCloudReadTracks(cloudSyncUserId, profileId, bookId, nextIds, Number.isFinite(updatedAtMs) ? updatedAtMs : Date.now())
     }
   },
   async startCloudSync(userId) {
@@ -449,7 +505,23 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     cloudSyncUnsubscribe?.()
     cloudMetadataUnsubscribe?.()
     cloudSyncUserId = userId
+    const profileId = get().activeProfileId
     set({ cloudSyncStatus: navigator.onLine ? 'syncing' : 'offline', cloudSyncMessage: undefined })
+    // Lista de perfiles: se une con la de la nube (y se sube si hay algo local nuevo).
+    void fetchCloudProfiles(userId)
+      .then(async (remote) => {
+        const local = get().profiles
+        const merged = mergeProfiles(local, remote ?? [])
+        const changed = JSON.stringify(merged) !== JSON.stringify(local)
+        if (changed) {
+          await saveProfiles(merged)
+          set({ profiles: merged })
+        }
+        if (changed || !remote) await pushCloudProfiles(userId, merged)
+        const active = get().activeProfileId
+        if (!visibleProfiles(merged).some((item) => item.id === active)) await get().switchProfile(DEFAULT_PROFILE_ID)
+      })
+      .catch(() => undefined)
     // Cargar orden desde Firestore y aplicar si existe
     void fetchBookOrder(userId).then((remoteOrder) => {
       if (remoteOrder && remoteOrder.length > 0) {
@@ -461,7 +533,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     let initialMetadataSnapshotHandled = false
     cloudSyncUnsubscribe = subscribeCloudBookStates(
       userId,
+      profileId,
       (states) => {
+        if (get().activeProfileId !== profileId) return
         const remoteProgressByBook = new Map<string, number>()
         const remoteReadByBook = new Map<string, number>()
         for (const item of states) {
@@ -480,7 +554,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
             const nextIds = Array.from(new Set(item.readTrackIds ?? []))
             const updatedAtIso = new Date(remoteReadMs || Date.now()).toISOString()
             void db.settings.put({
-              key: `${TRACK_READ_PREFIX}${item.bookId}`,
+              key: readTrackKey(profileId, item.bookId),
               value: JSON.stringify(nextIds),
               updatedAt: updatedAtIso,
             })
@@ -503,14 +577,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
             const localMs = Date.parse(progress.updatedAt)
             const remoteMs = remoteProgressByBook.get(progress.bookId) ?? 0
             if ((Number.isFinite(localMs) ? localMs : 0) > remoteMs) {
-              void pushCloudProgress(userId, progress)
+              void pushCloudProgress(userId, profileId, progress)
             }
           }
           for (const [bookId, trackIds] of Object.entries(state.readTrackIdsByBook)) {
             const localMs = state.readTrackUpdatedAtByBook[bookId] ?? 0
             const remoteMs = remoteReadByBook.get(bookId) ?? 0
             if (localMs > remoteMs) {
-              void pushCloudReadTracks(userId, bookId, trackIds, localMs)
+              void pushCloudReadTracks(userId, profileId, bookId, trackIds, localMs)
             }
           }
           initialSnapshotHandled = true
@@ -599,13 +673,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set({ cloudSyncStatus: 'syncing', cloudSyncMessage: undefined })
     try {
       const state = get()
+      const profileId = state.activeProfileId
       await Promise.all(
-        Object.values(state.progressByBook).map((progress) => pushCloudProgress(syncUserId, progress)),
+        Object.values(state.progressByBook).map((progress) => pushCloudProgress(syncUserId, profileId, progress)),
       )
       await Promise.all(
         Object.entries(state.readTrackIdsByBook).map(([bookId, trackIds]) => {
           const updatedAtMs = state.readTrackUpdatedAtByBook[bookId] ?? Date.now()
-          return pushCloudReadTracks(syncUserId, bookId, trackIds, updatedAtMs)
+          return pushCloudReadTracks(syncUserId, profileId, bookId, trackIds, updatedAtMs)
         }),
       )
       set({ cloudSyncStatus: 'online', cloudSyncMessage: undefined, cloudLastSyncedAt: new Date().toISOString() })
@@ -665,5 +740,64 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     if (cloudSyncUserId && canUseReadingSync()) {
       void pushBookOrder(cloudSyncUserId, orderedIds)
     }
+  },
+  async createProfile(name) {
+    const trimmed = name.trim()
+    if (!trimmed) return undefined
+    const profile: Profile = { id: createProfileId(), name: trimmed, createdAt: new Date().toISOString() }
+    const next = [...get().profiles, profile]
+    await saveProfiles(next)
+    set({ profiles: next })
+    if (cloudSyncUserId && canUseReadingSync()) void pushCloudProfiles(cloudSyncUserId, next)
+    return profile.id
+  },
+  async renameProfile(profileId, name) {
+    const trimmed = name.trim()
+    if (!trimmed) return
+    const next = get().profiles.map((item) => (item.id === profileId ? { ...item, name: trimmed } : item))
+    await saveProfiles(next)
+    set({ profiles: next })
+    if (cloudSyncUserId && canUseReadingSync()) void pushCloudProfiles(cloudSyncUserId, next)
+  },
+  async deleteProfile(profileId) {
+    // El principal (con los datos de siempre) no se puede borrar.
+    if (isDefaultProfile(profileId)) return
+    if (get().activeProfileId === profileId) await get().switchProfile(DEFAULT_PROFILE_ID)
+    const next = get().profiles.map((item) => (item.id === profileId ? { ...item, deleted: true } : item))
+    await saveProfiles(next)
+    await deleteProfileData(profileId)
+    set({ profiles: next })
+    if (cloudSyncUserId && canUseReadingSync()) void pushCloudProfiles(cloudSyncUserId, next)
+  },
+  async switchProfile(profileId) {
+    if (profileId === get().activeProfileId) return
+    if (!visibleProfiles(get().profiles).some((item) => item.id === profileId)) return
+    for (const hook of beforeProfileSwitchHooks) {
+      try {
+        await hook()
+      } catch {
+        // Un fallo al guardar la posicion no debe impedir el cambio.
+      }
+    }
+    clearCloudProgressPushes()
+    const userId = cloudSyncUserId
+    cloudSyncUnsubscribe?.()
+    cloudSyncUnsubscribe = undefined
+    cloudMetadataUnsubscribe?.()
+    cloudMetadataUnsubscribe = undefined
+    cloudSyncUserId = undefined
+    await saveActiveProfileId(profileId)
+    const progress = await loadProfileProgress(profileId)
+    const readTrackMap = await loadReadTrackMap(profileId)
+    set({
+      activeProfileId: profileId,
+      progressByBook: progress.reduce<Record<string, ListeningProgress>>((acc, item) => {
+        acc[item.bookId] = item
+        return acc
+      }, {}),
+      readTrackIdsByBook: readTrackMap.idsByBook,
+      readTrackUpdatedAtByBook: readTrackMap.updatedAtByBook,
+    })
+    if (userId) await get().startCloudSync(userId)
   },
 }))
