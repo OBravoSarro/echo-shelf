@@ -12,6 +12,11 @@ Politica actual de versiones (pre-1.0):
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-17
+
+### Fixed
+- `public/version.json` no se actualizo en 0.7.1, asi que la app seguia mostrando 0.7.0 como ultima version. Esta version lo corrige (incluye el arreglo de la sinopsis de Audible de 0.7.1).
+
 ## [0.7.1] - 2026-12-17
 
 ### Fixed
