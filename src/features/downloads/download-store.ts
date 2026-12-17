@@ -6,6 +6,7 @@ import { fetchRemoteTrack, isAbortError } from '../player/track-source'
 import { useAuthStore } from '../auth/auth-store'
 import { useLibraryStore } from '../library/library-store'
 import { selectStaleDownloads } from './download-cleanup'
+import { DEFAULT_PROFILE_ID, readTrackPrefix } from '../profiles/profiles'
 
 const isAppleMobile = (): boolean =>
   typeof navigator !== 'undefined' &&
@@ -39,16 +40,50 @@ interface DownloadStore {
 
 let listenersAttached = false
 let cleanupTimer: number | undefined
+let profileSubscribed = false
 const queueWorkers = new Map<string, AbortController>()
 const persisting = new Set<string>()
+/** Nueva descarga; si otro perfil ya tiene el archivo en el dispositivo, nace terminada. */
+const buildJob = (profileId: string, bookId: string, track: AudioTrack, now: string, all: DownloadState[]): DownloadState => {
+  const fileExists = all.some((job) => job.trackId === track.id && job.status === 'done')
+  return {
+    id: downloadId(profileId, track.id),
+    profileId,
+    bookId,
+    trackId: track.id,
+    status: fileExists ? 'done' : 'queued',
+    progress: fileExists ? 1 : 0,
+    bytesDownloaded: 0,
+    totalBytes: track.fileSize,
+    updatedAt: now,
+  }
+}
 const PROGRESS_STEP = 0.02
 const AUTO_CLEANUP_KEY = 'auto-delete-played-downloads'
 const CLEANUP_INTERVAL_MS = 60 * 60 * 1000
 const TOUCH_THROTTLE_MS = 60 * 1000
 const lastTouched = new Map<string, number>()
 
+/**
+ * Las descargas son de cada perfil: cada uno ve y gestiona las suyas. Los
+ * archivos de audio se comparten (se guardan por capitulo), asi que si dos
+ * perfiles tienen el mismo capitulo solo se borra el archivo cuando ninguno lo usa.
+ * Las filas antiguas (sin `profileId`) son del perfil principal.
+ */
+const activeProfileId = (): string => useLibraryStore.getState().activeProfileId
+const jobProfileId = (job: DownloadState): string => job.profileId ?? DEFAULT_PROFILE_ID
+const downloadId = (profileId: string, trackId: string): string =>
+  profileId === DEFAULT_PROFILE_ID ? `download-${trackId}` : `download-${profileId}:${trackId}`
+
+/** Borra el archivo de un capitulo solo si ningun perfil lo sigue teniendo descargado. */
+const removeFileIfUnused = async (trackId: string): Promise<void> => {
+  const stillUsed = await db.downloads.where('trackId').equals(trackId).filter((job) => job.status === 'done').count()
+  if (stillUsed === 0) await fileStorage.remove(trackId)
+}
+
 const snapshot = async () => {
-  const jobs = await db.downloads.orderBy('updatedAt').reverse().toArray()
+  const profileId = activeProfileId()
+  const jobs = (await db.downloads.orderBy('updatedAt').reverse().toArray()).filter((job) => jobProfileId(job) === profileId)
   return { jobs, downloadedTrackIds: jobs.filter((job) => job.status === 'done').map((job) => job.trackId) }
 }
 
@@ -99,7 +134,7 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
     const now = Date.now()
     if (now - (lastTouched.get(trackId) ?? 0) < TOUCH_THROTTLE_MS) return
     lastTouched.set(trackId, now)
-    void db.downloads.update(`download-${trackId}`, { lastPlayedAt: new Date(now).toISOString() })
+    void db.downloads.update(downloadId(activeProfileId(), trackId), { lastPlayedAt: new Date(now).toISOString() })
   },
   async cleanupPlayedDownloads() {
     if (!get().autoCleanup) return 0
@@ -110,21 +145,36 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
       db.profileProgress.toArray(),
       db.settings.where('key').startsWith('track-read').toArray(),
     ])
-    const readTrackIds = new Set<string>()
-    for (const setting of readSettings) {
-      try {
-        const parsed = JSON.parse(setting.value) as unknown
-        if (Array.isArray(parsed)) for (const id of parsed) if (typeof id === 'string') readTrackIds.add(id)
-      } catch {
-        continue
+    const profileIds = new Set(jobs.map(jobProfileId))
+    const stale: DownloadState[] = []
+    for (const profileId of profileIds) {
+      const prefix = readTrackPrefix(profileId)
+      const readTrackIds = new Set<string>()
+      for (const setting of readSettings) {
+        if (!setting.key.startsWith(prefix)) continue
+        // El prefijo del perfil principal ("track-read:") no solapa con "track-read@..."
+        try {
+          const parsed = JSON.parse(setting.value) as unknown
+          if (Array.isArray(parsed)) for (const id of parsed) if (typeof id === 'string') readTrackIds.add(id)
+        } catch {
+          continue
+        }
       }
+      const own = profileId === DEFAULT_PROFILE_ID ? progress : profileProgress.filter((item) => item.profileId === profileId)
+      const resumeTrackIds = new Set(own.filter((item) => !item.completed).map((item) => item.trackId))
+      stale.push(
+        ...selectStaleDownloads({
+          jobs: jobs.filter((job) => jobProfileId(job) === profileId),
+          now: Date.now(),
+          readTrackIds,
+          resumeTrackIds,
+        }),
+      )
     }
-    const resumeTrackIds = new Set([...progress, ...profileProgress].filter((item) => !item.completed).map((item) => item.trackId))
-    const stale = selectStaleDownloads({ jobs, now: Date.now(), readTrackIds, resumeTrackIds })
     if (stale.length === 0) return 0
     for (const job of stale) {
-      await fileStorage.remove(job.trackId)
       await db.downloads.delete(job.id)
+      await removeFileIfUnused(job.trackId)
     }
     set(await snapshot())
     return stale.length
@@ -155,6 +205,17 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
     }
     if (stale.length > 0 && useAuthStore.getState().accessToken) resume()
     void get().cleanupPlayedDownloads()
+    // Al cambiar de perfil se muestran las descargas de ese perfil.
+    if (!profileSubscribed) {
+      profileSubscribed = true
+      useLibraryStore.subscribe((state, prev) => {
+        if (state.activeProfileId !== prev.activeProfileId) {
+          void snapshot().then((next) => set(next))
+        }
+      })
+      // El perfil pudo cargarse mientras tanto.
+      void snapshot().then((next) => set(next))
+    }
     if (typeof window !== 'undefined' && !cleanupTimer) {
       cleanupTimer = window.setInterval(() => void get().cleanupPlayedDownloads(), CLEANUP_INTERVAL_MS)
       document.addEventListener('visibilitychange', () => {
@@ -165,70 +226,51 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
   async enqueueBook(bookId) {
     const tracks = useLibraryStore.getState().tracksByBook[bookId] ?? []
     const now = new Date().toISOString()
-    const existing = await db.downloads.toArray()
+    const profileId = activeProfileId()
+    const all = await db.downloads.toArray()
+    const existing = all.filter((job) => jobProfileId(job) === profileId)
     const jobs: DownloadState[] = tracks
       .filter((track) => {
         const current = existing.find((job) => job.trackId === track.id)
         return current?.status !== 'done' && current?.status !== 'running' && current?.status !== 'queued'
       })
-      .map((track) => ({
-        id: `download-${track.id}`,
-        bookId,
-        trackId: track.id,
-        status: 'queued',
-        progress: 0,
-        bytesDownloaded: 0,
-        totalBytes: track.fileSize,
-        updatedAt: now,
-      }))
+      .map((track) => buildJob(profileId, bookId, track, now, all))
     if (jobs.length > 0) {
       await db.downloads.bulkPut(jobs)
     }
-    const merged = await db.downloads.orderBy('updatedAt').reverse().toArray()
-    set({ jobs: merged, downloadedTrackIds: merged.filter((job) => job.status === 'done').map((job) => job.trackId) })
+    set(await snapshot())
     await get().process()
   },
   async enqueueTrack(bookId, trackId) {
     const tracks = useLibraryStore.getState().tracksByBook[bookId] ?? []
     const track = tracks.find((item) => item.id === trackId)
     if (!track) return
-    const existing = await db.downloads.get(`download-${trackId}`)
+    const profileId = activeProfileId()
+    const existing = await db.downloads.get(downloadId(profileId, trackId))
     if (existing?.status === 'done' || existing?.status === 'running' || existing?.status === 'queued') return
-    await db.downloads.put({
-      id: `download-${trackId}`,
-      bookId,
-      trackId,
-      status: 'queued',
-      progress: 0,
-      bytesDownloaded: 0,
-      totalBytes: track.fileSize,
-      updatedAt: new Date().toISOString(),
-    })
-    const jobs = await db.downloads.orderBy('updatedAt').reverse().toArray()
-    set({ jobs, downloadedTrackIds: jobs.filter((job) => job.status === 'done').map((job) => job.trackId) })
+    await db.downloads.put(buildJob(profileId, bookId, track, new Date().toISOString(), await db.downloads.toArray()))
+    set(await snapshot())
     await get().process()
   },
   async removeTrackDownload(trackId) {
-    await fileStorage.remove(trackId)
-    await db.downloads.delete(`download-${trackId}`)
-    const jobs = await db.downloads.orderBy('updatedAt').reverse().toArray()
-    set({ jobs, downloadedTrackIds: jobs.filter((job) => job.status === 'done').map((job) => job.trackId) })
+    await db.downloads.delete(downloadId(activeProfileId(), trackId))
+    await removeFileIfUnused(trackId)
+    set(await snapshot())
   },
   async removeBookDownloads(bookId) {
-    const jobs = await db.downloads.where('bookId').equals(bookId).toArray()
+    const profileId = activeProfileId()
+    const jobs = (await db.downloads.where('bookId').equals(bookId).toArray()).filter((job) => jobProfileId(job) === profileId)
     for (const job of jobs) {
-      await fileStorage.remove(job.trackId)
       await db.downloads.delete(job.id)
+      await removeFileIfUnused(job.trackId)
     }
-    const next = await db.downloads.orderBy('updatedAt').reverse().toArray()
-    set({ jobs: next, downloadedTrackIds: next.filter((job) => job.status === 'done').map((job) => job.trackId) })
+    set(await snapshot())
   },
   async cancelJob(id) {
     await db.downloads.update(id, { status: 'cancelled', updatedAt: new Date().toISOString() })
     queueWorkers.get(id)?.abort()
     queueWorkers.delete(id)
-    const jobs = await db.downloads.orderBy('updatedAt').reverse().toArray()
-    set({ jobs, downloadedTrackIds: jobs.filter((job) => job.status === 'done').map((job) => job.trackId) })
+    set(await snapshot())
   },
   async process() {
     let token = useAuthStore.getState().accessToken
@@ -247,8 +289,7 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
           }),
         ),
       )
-      const jobs = await db.downloads.orderBy('updatedAt').reverse().toArray()
-      set({ jobs, downloadedTrackIds: jobs.filter((job) => job.status === 'done').map((job) => job.trackId) })
+      set(await snapshot())
       return
     }
     const pending = (await db.downloads.toArray()).filter((job) => job.status === 'queued' || job.status === 'error')
@@ -326,19 +367,15 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
         }
       }),
     )
-    set({
-      jobs: await db.downloads.orderBy('updatedAt').reverse().toArray(),
-      running: Math.max(0, get().running - batch.length),
-    })
-    const jobs = await db.downloads.orderBy('updatedAt').reverse().toArray()
-    set({ downloadedTrackIds: jobs.filter((job) => job.status === 'done').map((job) => job.trackId) })
+    set({ ...(await snapshot()), running: Math.max(0, get().running - batch.length) })
     // Tras un corte de red no reintentamos en bucle: se reanuda con 'online'/'visible'.
     if (!networkInterrupted && (await db.downloads.where('status').equals('queued').count()) > 0) {
       await get().process()
     }
   },
   async registerDownloadedTrack(bookId, track, blob) {
-    const id = `download-${track.id}`
+    const profileId = activeProfileId()
+    const id = downloadId(profileId, track.id)
     const existing = await db.downloads.get(id)
     // Si la cola ya lo esta bajando/guardando, ella se encarga de persistirlo.
     if (existing?.status === 'done' || existing?.status === 'running' || persisting.has(track.id)) return
@@ -347,6 +384,7 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
       await fileStorage.save(track.id, blob, track.mimeType ?? blob.type ?? 'audio/mpeg')
       await db.downloads.put({
         id,
+        profileId,
         bookId,
         trackId: track.id,
         status: 'done',

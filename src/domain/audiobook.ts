@@ -50,6 +50,8 @@ export interface ListeningProgress {
 
 export interface DownloadState {
   id: string
+  /** Perfil dueño de la descarga; sin valor = perfil principal (filas anteriores a los perfiles). */
+  profileId?: string
   bookId: string
   trackId: string
   status: 'queued' | 'running' | 'done' | 'error' | 'cancelled'

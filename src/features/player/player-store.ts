@@ -531,7 +531,37 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       if (get().playing) audioEngine.pause()
       await saveProgress()
       autoMarkedRead.clear()
-      set({ canPersistProgress: false })
+      // El libro "activo" es de cada perfil: se descarga el reproductor para que no
+      // se vea (ni se mezcle) el libro, la posicion ni el porcentaje del otro perfil.
+      loadSeq += 1
+      loadAbort?.abort()
+      loadAutoplay = false
+      loadedTrackId = undefined
+      pendingStartAt = 0
+      preparedNext = undefined
+      resumeGuard = undefined
+      prefetchRequested.clear()
+      lastMetadataKey = undefined
+      if (progressSaveTimer) window.clearTimeout(progressSaveTimer)
+      clearStallTimer()
+      audioEngine.unload()
+      if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl)
+      currentObjectUrl = undefined
+      audioEngine.setQueue([], 0)
+      set({
+        activeBookId: undefined,
+        queue: [],
+        currentTrackId: undefined,
+        playing: false,
+        buffering: false,
+        position: 0,
+        duration: 0,
+        pending: false,
+        canPersistProgress: false,
+        source: undefined,
+        error: undefined,
+        loadStatus: { phase: 'idle' },
+      })
     })
   },
   async loadBook(bookId, trackId, autoplay = false) {

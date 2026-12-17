@@ -12,6 +12,18 @@ Politica actual de versiones (pre-1.0):
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-17
+
+### Fixed
+- Al cambiar de perfil seguias viendo el libro activo, la posicion y el porcentaje del perfil anterior: ahora el reproductor se descarga al cambiar y cada perfil muestra su propio libro en curso y sus porcentajes.
+
+### Changed
+- Las descargas son por perfil: cada uno ve y gestiona las suyas (lista, descargar, borrar). Los archivos de audio se comparten en el dispositivo, asi que si dos perfiles tienen el mismo capitulo no se vuelve a bajar y el archivo solo se borra cuando ningun perfil lo usa.
+- El borrado automatico de capitulos escuchados se evalua por perfil (su progreso, sus capitulos leidos y su capitulo de reanudacion).
+
+### Technical
+- `DownloadState.profileId`: las filas anteriores sin perfil pertenecen a Principal, con el mismo id de siempre (`download-<track>`), sin migracion.
+
 ## [0.8.0] - 2026-12-17
 
 ### Added
