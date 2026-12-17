@@ -5,7 +5,7 @@ import { json, methodNotAllowed } from '../_lib/http.js'
 // llamarlo directamente, asi que esta funcion hace de proxy fino. Se devuelve el
 // JSON de Audible tal cual; el cliente lo valida con zod y lo normaliza.
 const MARKETPLACES = ['es', 'com']
-const RESPONSE_GROUPS = ['product_desc', 'product_attrs', 'contributors', 'media', 'series', 'category_ladders'].join(',')
+const RESPONSE_GROUPS = ['product_desc', 'product_extended_attrs', 'product_attrs', 'contributors', 'media', 'series', 'category_ladders'].join(',')
 const MAX_QUERY_LENGTH = 160
 const UPSTREAM_TIMEOUT_MS = 8000
 

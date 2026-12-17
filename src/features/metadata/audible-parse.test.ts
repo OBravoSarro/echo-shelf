@@ -34,6 +34,13 @@ describe('parseAudibleProducts', () => {
     })
   })
 
+  it('prefiere la sinopsis completa (publisher_summary) a la recortada con "..."', () => {
+    const [item] = parseAudibleProducts({
+      products: [{ ...product, merchandising_summary: '<p>Corto...</p>', publisher_summary: '<p>Sinopsis larga.</p><p>Segundo parrafo.</p>' }],
+    })
+    expect(item.description).toBe('Sinopsis larga.\n\nSegundo parrafo.')
+  })
+
   it('une varios narradores y descarta productos sin titulo o autor', () => {
     const items = parseAudibleProducts({
       products: [{ ...product, narrators: [{ name: 'Simon Vance' }, { name: 'Scott Brick' }] }, { asin: 'x' }, { ...product, authors: [] }],

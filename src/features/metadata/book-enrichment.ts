@@ -73,6 +73,8 @@ const audibleProductSchema = z.object({
   publisher_name: z.string().optional().catch(undefined),
   release_date: z.string().optional().catch(undefined),
   language: z.string().optional().catch(undefined),
+  // publisher_summary (product_extended_attrs) es la sinopsis completa; merchandising_summary viene recortada con "...".
+  publisher_summary: z.string().optional().catch(undefined),
   merchandising_summary: z.string().optional().catch(undefined),
   product_images: z.record(z.string(), z.string()).optional().catch(undefined),
   category_ladders: z
@@ -136,7 +138,8 @@ export const parseAudibleProducts = (value: unknown): EnrichedMetadataCandidate[
     ].slice(0, 5)
     const narrators = (product.narrators ?? []).map((item) => item.name?.trim()).filter(Boolean) as string[]
     const year = Number(product.release_date?.slice(0, 4))
-    const description = product.merchandising_summary ? htmlToPlainText(product.merchandising_summary) : undefined
+    const summary = product.publisher_summary?.trim() || product.merchandising_summary
+    const description = summary ? htmlToPlainText(summary) : undefined
     candidates.push({
       source: 'audible',
       title,

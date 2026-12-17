@@ -12,6 +12,11 @@ Politica actual de versiones (pre-1.0):
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-17
+
+### Fixed
+- La sinopsis de Audible llegaba recortada (una o dos lineas acabadas en "..."): ahora se pide el grupo `product_extended_attrs` y se usa `publisher_summary` (sinopsis completa), con la version corta como respaldo.
+
 ## [0.7.0] - 2026-12-12
 
 ### Added
